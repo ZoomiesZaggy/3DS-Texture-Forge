@@ -24,7 +24,7 @@ class _BFLIM:
 
     @staticmethod
     def iter_textures(data: bytes, source_path: str = "") -> Iterator[Texture]:
-        result = parse_bflim(data)
+        result = parse_bflim(data, source_path)
         if not result:
             return
         # parse_bflim returns dict | None; promote display dimensions to crop_*
