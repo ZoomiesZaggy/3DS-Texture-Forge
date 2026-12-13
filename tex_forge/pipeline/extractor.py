@@ -371,13 +371,23 @@ class ExtractionPipeline:
         notes_str = "; ".join(tex.notes)
         rom_basename = os.path.basename(self.rom_path) if self.rom_path else ""
 
-        if not tex.data or tex.width < 1 or tex.height < 1:
-            self.failures.append({
-                "id": tex_id, "source_file_path": tex.source_file,
-                "reason": "no pixel data or invalid dims",
+        def _record_failure(reason: str, **extra: object) -> tuple[bool, bool]:
+            """Count stays with the caller (it increments on False). The record
+            is what failures.json writes. Every False return from this method
+            must go through here."""
+            rec = {
+                "id": tex_id,
+                "source_file_path": tex.source_file,
                 "parser_used": tex.parser_used,
-            })
+                "error": reason,
+                "reason": reason,
+            }
+            rec.update(extra)
+            self.failures.append(rec)
             return False, False
+
+        if not tex.data or tex.width < 1 or tex.height < 1:
+            return _record_failure("no pixel data or invalid dims")
 
         # Azahar runtime lookup hash (CityHash64 of the raw GPU bytes).
         # Computed once and attached to the manifest in both code paths
@@ -457,14 +467,12 @@ class ExtractionPipeline:
         else:
             decode_err = ""
         if rgba is None:
-            self.failures.append({
-                "id": tex_id, "source_file_path": tex.source_file,
-                "detected_format": fmt_name(tex.format),
-                "width": tex.width, "height": tex.height,
-                "reason": decode_err or "decoder returned None",
-                "parser_used": tex.parser_used,
-            })
-            return False, False
+            return _record_failure(
+                decode_err or "decoder returned None",
+                detected_format=fmt_name(tex.format),
+                width=tex.width,
+                height=tex.height,
+            )
 
         # Apply BFLIM-style crop
         if tex.crop_width and tex.crop_height:
@@ -479,12 +487,22 @@ class ExtractionPipeline:
             sample_u32 = np.ascontiguousarray(flat[:min(2000, len(flat))]).view(np.uint32).ravel()
             if sample_u32.min() == sample_u32.max():
                 logger.debug("BCH filter: skip %dx%d solid color", tex.width, tex.height)
-                return False, False
+                return _record_failure(
+                    "BCH filter: solid color",
+                    detected_format=fmt_name(tex.format),
+                    width=tex.width,
+                    height=tex.height,
+                )
             # Thin-strip + few-colors check
             aspect = max(tex.width, tex.height) / max(min(tex.width, tex.height), 1)
             if aspect > 8 and len(np.unique(sample_u32)) <= 3:
                 logger.debug("BCH filter: skip %dx%d thin strip", tex.width, tex.height)
-                return False, False
+                return _record_failure(
+                    "BCH filter: thin strip",
+                    detected_format=fmt_name(tex.format),
+                    width=tex.width,
+                    height=tex.height,
+                )
 
         # Content dedup
         content_hash, prev_id = dedup.check_content(rgba)
