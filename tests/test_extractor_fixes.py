@@ -141,8 +141,13 @@ def test_cancel_event_stops_run_and_marks_summary(patched):
 
 def test_azahar_hash_covers_mip0_only_for_mipped_texture(monkeypatch):
     """A mipped payload (data longer than the mip0 surface) must be hashed over
-    the mip0 slice only; a single-surface texture must hash the whole buffer."""
-    from tex_forge.textures.azahar_hash import azahar_hash_hex, is_available
+    the legacy decode of the mip0 slice only, not the raw upload and not the
+    trailing mip bytes."""
+    from tex_forge.textures.azahar_hash import (
+        azahar_hash_hex,
+        is_available,
+        legacy_azahar_hash_hex,
+    )
 
     if not is_available():
         pytest.skip("no CityHash64 backend")
@@ -174,14 +179,25 @@ def test_azahar_hash_covers_mip0_only_for_mipped_texture(monkeypatch):
         mipped_rec = next(r for r in recs if r["width"] == 64)
         single_rec = next(r for r in recs if r["width"] == 8)
 
-        # mipped: hash is over mip0 (2048), NOT the full 2748-byte buffer
-        assert mipped_rec["azahar_hash_cityhash64"] == azahar_hash_hex(mip0)
+        # mipped: legacy hash of the 2048-byte mip0, not CityHash64 of the
+        # raw mip0 and not CityHash64 of the full 2748-byte buffer.
+        mip0_legacy = legacy_azahar_hash_hex(mip0, 64, 64, int(PicaFormat.ETC1))
+        assert mip0_legacy is not None
+        assert mipped_rec["azahar_hash_cityhash64"] == mip0_legacy
+        assert mipped_rec["azahar_hash_cityhash64"] == legacy_azahar_hash_hex(
+            mipped_data, 64, 64, int(PicaFormat.ETC1),
+        )
+        assert mipped_rec["azahar_hash_cityhash64"] != azahar_hash_hex(mip0)
         assert mipped_rec["azahar_hash_cityhash64"] != azahar_hash_hex(mipped_data)
         # but the recorded raw size is still the whole buffer
         assert mipped_rec["raw_data_size"] == len(mipped_data)
 
-        # single surface: unchanged, whole buffer hashed
-        assert single_rec["azahar_hash_cityhash64"] == azahar_hash_hex(single_data)
+        # single surface: legacy hash of that one surface
+        single_legacy = legacy_azahar_hash_hex(
+            single_data, 8, 8, int(PicaFormat.RGBA8),
+        )
+        assert single_rec["azahar_hash_cityhash64"] == single_legacy
+        assert single_legacy != azahar_hash_hex(single_data)
 
 
 def test_filter_tail_peek_catches_bflim_footer():

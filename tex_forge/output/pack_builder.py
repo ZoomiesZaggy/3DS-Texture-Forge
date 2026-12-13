@@ -2,10 +2,10 @@
 
 Three modes:
   azahar  -- the manifest carries `azahar_hash_cityhash64` for each
-             texture (computed offline at extract time via CityHash64
-             of the raw GPU bytes). Output is a drop-in pack with
-             `tex1_<W>x<H>_<HASH>_<code>.png` filenames; no emulator
-             dump required.
+             texture (computed offline at extract time: CityHash64 of
+             the legacy decoded mip0 buffer). Output is a drop-in pack
+             with `tex1_<W>x<H>_<HASH>_<code>_mip0.png` filenames; no
+             emulator dump required.
   mapped  -- legacy import-dump path. If runtime-dumped hashes are
              available (`dump_hash` field), uses those to produce a
              working pack with `<hash>.png` filenames.
@@ -27,11 +27,11 @@ Pack folder structure follows the Azahar/Citra convention:
     forge_pack_meta.json                  (Forge's own audit metadata --
                                            mappings, counts, mode declaration)
 
-The Azahar `pack.json` is deliberately minimal: it carries only name/author/
-description and `use_new_hash: false`. Forge's verbose metadata lives in
-`forge_pack_meta.json` so it never gets parsed as Azahar's pack config (a
-large pack.json can crash Azahar, and the wrong schema could flip it to the
-new hash that Forge's legacy-hash filenames don't match).
+The Azahar `pack.json` is deliberately minimal. `ReadConfig` requires an
+`options` object (`skip_mipmap`, `flip_png_files`, `use_new_hash`) and a
+`textures` object. A top-level `use_new_hash` is not read. Forge's verbose
+metadata lives in `forge_pack_meta.json` so a large mappings dict never
+lands in the file Azahar parses.
 
 Optional `upscaled_dir` parameter: if provided, the pack ships PNGs
 from that directory instead of the originals -- handy for shipping a
@@ -262,21 +262,25 @@ def build_pack(
     with open(forge_meta_path, "w", encoding="utf-8") as f:
         json.dump(pack_meta, f, indent=2)
 
-    # For genuine drop-in packs, write a minimal Azahar-schema pack.json that
-    # pins the legacy hash. This is tiny (no mappings dict) so it can't trip
-    # the large-pack.json crash, and it's explicit: Forge stores the OLD
-    # (CityHash64-over-upload-data) hash in every filename. If Azahar somehow
-    # failed to parse it, it would fall back to "legacy defaults" -- also the
-    # old hash -- so every outcome resolves to the hash our filenames use.
+    # ReadConfig reads options.skip_mipmap, options.flip_png_files, and
+    # options.use_new_hash, then iterates textures. A missing key throws
+    # inside Azahar instead of falling back. skip_mipmap is true because
+    # Forge emits mip0 only. flip_png_files is true because Forge PNGs are
+    # top-down, the same orientation as Azahar's own dumps.
     if mode in ("azahar", "mapped"):
         azahar_config = {
             "name": f"3DS Texture Forge pack {title_id}",
             "author": "3DS Texture Forge",
             "description": (
-                "Extracted with 3DS Texture Forge. Uses the legacy (old) "
-                "texture hash; do not enable use_new_hash for this pack."
+                "Extracted with 3DS Texture Forge. Filenames use the legacy "
+                "hash (use_new_hash false)."
             ),
-            "use_new_hash": False,
+            "options": {
+                "skip_mipmap": True,
+                "flip_png_files": True,
+                "use_new_hash": False,
+            },
+            "textures": {},
         }
         with open(os.path.join(pack_dir, "pack.json"), "w", encoding="utf-8") as f:
             json.dump(azahar_config, f, indent=2)

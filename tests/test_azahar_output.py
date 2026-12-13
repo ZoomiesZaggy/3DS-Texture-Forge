@@ -5,12 +5,11 @@ hash or format code is even slightly wrong simply never matches Azahar's
 runtime lookup, so the replacement is ignored with no error. We lock:
 
   * azahar_filename emits the dumper-exact `..._<code>_mip0.png` shape.
-  * `extract --output-mode azahar` names files by CityHash64 (Azahar's
-    legacy lookup hash) -- NOT xxhash, the bug this replaced -- and produces
-    byte-identical names to build-pack.
-  * build-pack ships a tiny Azahar pack.json pinning use_new_hash=false, with
-    Forge's verbose metadata kept out of pack.json (so it can neither flip
-    Azahar to the new hash nor trip the large-pack.json crash).
+  * `extract --output-mode azahar` names files by the legacy CityHash64
+    (decoded bottom-up mip0), not xxhash and not CityHash64 of the raw
+    upload, and produces byte-identical names to build-pack.
+  * build-pack ships a tiny Azahar pack.json whose options object pins
+    use_new_hash false, with Forge's verbose metadata kept out of pack.json.
 """
 
 import json
@@ -25,7 +24,11 @@ from tex_forge.core.types import Texture
 from tex_forge.output import save_png
 from tex_forge.output.pack_builder import build_pack
 from tex_forge.pipeline.extractor import ExtractionPipeline, ExtractOptions
-from tex_forge.textures.azahar_hash import azahar_filename, azahar_hash_hex
+from tex_forge.textures.azahar_hash import (
+    azahar_filename,
+    azahar_hash_hex,
+    legacy_azahar_hash_hex,
+)
 from tex_forge.textures.formats import PicaFormat
 
 
@@ -104,8 +107,11 @@ def test_extract_azahar_names_by_cityhash_not_xxhash(monkeypatch):
     with tempfile.TemporaryDirectory() as td:
         rec = _run_azahar(monkeypatch, td, blob)
 
-    city = azahar_hash_hex(blob)
+    city = legacy_azahar_hash_hex(blob, 8, 8, int(PicaFormat.RGBA8))
+    assert city is not None
     assert rec["azahar_hash_cityhash64"] == city
+    # The raw-upload hash is Azahar's new mode. Legacy mode must not emit it.
+    assert city != azahar_hash_hex(blob)
 
     expected = azahar_filename(8, 8, int(city, 16), "RGBA8")
     assert os.path.basename(rec["decoded_png_path"]) == expected
@@ -137,7 +143,11 @@ def test_build_pack_azahar_config_and_filenames():
         # Azahar config: tiny, pins legacy hash, kept separate from Forge meta.
         cfg_path = os.path.join(pack_dir, "pack.json")
         cfg = json.load(open(cfg_path))
-        assert cfg["use_new_hash"] is False
+        assert cfg["options"]["use_new_hash"] is False
+        assert cfg["options"]["flip_png_files"] is True
+        assert cfg["options"]["skip_mipmap"] is True
+        assert cfg["textures"] == {}
+        assert "use_new_hash" not in cfg
         assert "name" in cfg and "author" in cfg
         assert os.path.getsize(cfg_path) < 2000          # nowhere near the crash size
         assert os.path.isfile(os.path.join(pack_dir, "forge_pack_meta.json"))
