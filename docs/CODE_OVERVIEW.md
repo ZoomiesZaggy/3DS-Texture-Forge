@@ -875,3 +875,16 @@ Conclusion (honest, partial): the target is genuinely standard CityHash64 of the
 - Azahar provenance: target `99D5874C5F9C5F8C` predates the fix but came from this project's own audit computed with its own hasher; independently reproduced as CityHash64(mip0 8192 bytes) with the native cityhash module. Azahar's actual lookup behaviour remains unconfirmed pending an in-emulator load test.
 - Regression (list-mode find counts vs reference): Corpse Party 2,786 vs 2,656 (+4.9%), Bravely Default 11,958 vs 11,908 (+0.4%), Fantasy Life 10,254 vs 10,254 (0%). pytest 117 passed. No drops.
 - Substitutions this pass: none new (Fantasy Life was present at `D:\Roms\3DS\3ds-decrypted-roms321com\all`, not `D:\3ds\`). Deferrals: on-ROM Huffman gate (no Huffman-bearing ROM), CGFX parser mip metadata, Azahar in-emulator load test.
+
+## 2026-12-13 issue 5: legacy hash vs raw upload
+
+Supersedes the claim, in the 2026-07-01 note and in the task 4 conclusion above, that Azahar's legacy lookup is CityHash64 of the raw mip0 upload. That value (`99D5874C5F9C5F8C` for cobKoopaCastle) is the `use_new_hash: true` input. It is not an emulator round trip.
+
+Read against Azahar master `8a4f2cbe3ff5427423d06b411dc344b1b1dda317` (2026-12-12):
+
+- `RasterizerCache::ComputeHash` (`src/video_core/rasterizer_cache/rasterizer_cache.h`): if `use_new_hash` is false, `DecodeTexture(..., convert=false)` into `width * height * GetFormatBytesPerPixel` bytes, then CityHash64 of that buffer. If true, CityHash64 of the upload span. No extra seed (`src/common/hash.h`, `CityHash64(data, len)`).
+- Decode is Morton (or ETC) to a bottom-up linear buffer (`texture_codec.h`, `MortonCopy` writes from the bottom). `convert=false` copies RGBA8/RGB8/RGB565/RGB5A1/RGBA4 as native bytes. IA8, RG8, I8, A8, IA4, I4, A4, ETC1, and ETC1A4 expand to 4 bytes per pixel. A8/A4 RGB is 0. RG8 is `(stored[1], stored[0], 0, 255)`.
+- Dump filenames are `tex1_{w}x{h}_{:016X}_{format}_mip{level}.png` (`custom_tex_manager.cpp` `DumpTexture`). Lookup parses `tex1_%ux%u_%llX_%u` and keys on the hash only.
+- `ReadConfig` requires `options.skip_mipmap`, `options.flip_png_files`, `options.use_new_hash`, then `textures`. A top-level `use_new_hash` is not read. If the file is missing, `FindCustomTextures` sets `use_new_hash = false` and `skip_mipmap = true`. The member default before that is `use_new_hash{true}`.
+
+Forge now hashes the legacy buffer (mip0 only) and writes `pack.json` with those three option keys, `use_new_hash` false, `flip_png_files` true (Forge PNGs are top-down, matching dumps), `skip_mipmap` true, and `textures: {}`. Synthetic fixtures lock the buffer. No ROM and no Azahar process were run for this correction.
