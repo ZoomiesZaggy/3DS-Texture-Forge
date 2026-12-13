@@ -79,13 +79,36 @@ def _esc(text: str) -> str:
 def layout_two_lines(text: str, width: int, advance, elide) -> List[str]:
     """Fit a title into two lines.
 
-    Line 1 keeps whole words. If anything remains, line 2 is that remainder,
-    ellipsized when it does not fit. `advance(text)` is the pixel width.
-    `elide(text, width)` returns the ellipsized string.
+    Underscores count as spaces, so a ROM filename can use both lines.
+    A single token wider than the tile is split across the two lines instead
+    of being ellipsized on line 1 with line 2 left empty. `advance(text)` is
+    the pixel width. `elide(text, width)` returns the ellipsized string.
     """
-    words = text.split()
+    words = text.replace("_", " ").split()
     if not words or width <= 0:
         return []
+
+    def split_wide(token: str) -> List[str]:
+        best = 0
+        low, high = 1, len(token)
+        while low <= high:
+            mid = (low + high) // 2
+            if advance(token[:mid]) <= width:
+                best = mid
+                low = mid + 1
+            else:
+                high = mid - 1
+        if best <= 0:
+            best = 1
+        head, tail = token[:best], token[best:]
+        if not tail:
+            return [head]
+        if advance(tail) > width:
+            tail = elide(tail, width)
+        return [head, tail]
+
+    if len(words) == 1 and advance(words[0]) > width:
+        return split_wide(words[0])
 
     def pack(start: int):
         current = words[start]
@@ -746,10 +769,22 @@ class Stage(QWidget):
                 f"<span style='color:{THEME['stage_dim']}'>{_esc(payload)}</span>"
             )
         elif kind == "rows":
-            self.fields.setText("<br>".join(
-                f"<b style='color:{THEME['stage_text']}'>{_esc(k)}:</b> {_esc(v)}"
+            # Two columns so six fields fit in the short band without clipping
+            # the last row (Chain) or stealing height from the game grid.
+            cells = [
+                f"<td style='padding:0 14px 2px 0'>"
+                f"<b style='color:{THEME['stage_text']}'>{_esc(k)}:</b> "
+                f"{_esc(v)}</td>"
                 for k, v in payload
-            ))
+            ]
+            rows = [
+                "<tr>" + "".join(cells[i:i + 2]) + "</tr>"
+                for i in range(0, len(cells), 2)
+            ]
+            self.fields.setText(
+                "<table style='border-collapse:collapse'>"
+                + "".join(rows) + "</table>"
+            )
         else:
             self.fields.setText("")
 
@@ -1287,11 +1322,12 @@ class ThumbGrid(QWidget):
     def _load(self, path: str):
         try:
             mtime = os.path.getmtime(path)
+            size = os.path.getsize(path)
         except OSError:
             return None
         hit = self._cache.get(path)
-        if hit and hit[0] == mtime:
-            return hit[1]
+        if hit and hit[0] == mtime and hit[1] == size:
+            return hit[2]
         pix = QPixmap(path)
         if pix.isNull():
             return None
@@ -1300,7 +1336,7 @@ class ThumbGrid(QWidget):
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        self._cache[path] = (mtime, scaled)
+        self._cache[path] = (mtime, size, scaled)
         if len(self._cache) > 48:
             for key in list(self._cache):
                 if key not in self._shown:
@@ -2188,6 +2224,30 @@ class HomeMenuWindow(QMainWindow):
         if self._thumb_pending:
             self._start_thumb_list()
 
+    def _release_thumb_worker(self):
+        """Finish or detach the listing thread before the window is destroyed.
+
+        QThread aborts the process if its object is destroyed while running.
+        A walk that outlasts the short wait is unparented and deletes itself
+        when it finishes, so close does not kill it.
+        """
+        self._thumb_pending = None
+        worker = self._thumb_worker
+        self._thumb_worker = None
+        if worker is None:
+            return
+        worker.blockSignals(True)
+        still_running = worker.isRunning() and not worker.wait(5000)
+        if not still_running:
+            worker.deleteLater()
+            return
+        worker.setParent(None)
+        worker.blockSignals(False)
+        if worker.isRunning():
+            worker.finished.connect(worker.deleteLater)
+        else:
+            worker.deleteLater()
+
     # ---- drag and drop ----
 
     def dragEnterEvent(self, event):
@@ -2632,9 +2692,7 @@ class HomeMenuWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._elapsed_timer.stop()
-        self._thumb_pending = None
-        if self._thumb_worker is not None and self._thumb_worker.isRunning():
-            self._thumb_worker.wait(2000)
+        self._release_thumb_worker()
         self._detach_log_handler()
         if self._icon_loader and self._icon_loader.isRunning():
             self._icon_loader.stop()

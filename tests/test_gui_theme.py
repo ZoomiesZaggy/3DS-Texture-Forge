@@ -75,6 +75,17 @@ def test_tile_title_keeps_whole_words_then_ellipsizes():
     assert lines[1].endswith("...")
     assert lines[1].startswith("Zelda")
 
+    underscored = layout_two_lines(
+        "Pokemon_Ultra_Sun_Special_Demo", 18, advance, elide)
+    assert len(underscored) == 2
+    assert underscored[0].startswith("Pokemon")
+    assert "Sun" in underscored[1] or "Special" in underscored[1]
+
+    wide = layout_two_lines("A" * 40, 10, advance, elide)
+    assert wide[0] == "A" * 10
+    assert len(wide) == 2
+    assert wide[1].startswith("A")
+
 
 def test_thumb_strip_reloads_when_png_is_rewritten(tmp_path):
     pytest.importorskip("PySide6")
@@ -96,6 +107,14 @@ def test_thumb_strip_reloads_when_png_is_rewritten(tmp_path):
     os.utime(path, (first + 5, first + 5))
     grid.show_paths([str(path)])
     assert grid._cache[str(path)][0] != first
+    # Same mtime, different byte size: the pixmap must still be replaced.
+    held = grid._cache[str(path)][0]
+    Image.new("RGB", (24, 24), (0, 0, 255)).save(path)
+    os.utime(path, (held, held))
+    grid.show_paths([str(path)])
+    assert grid._cache[str(path)][1] != 0
+    assert grid._cache[str(path)][0] == held
+    assert grid._cache[str(path)][1] == path.stat().st_size
     app.processEvents()
 
 
