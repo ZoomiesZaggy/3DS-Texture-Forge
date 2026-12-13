@@ -1,0 +1,108 @@
+"""Theme stylesheet coverage and an offscreen main-window smoke test.
+
+The stylesheet cases run without Qt. The window case needs PySide6 and the
+offscreen platform plugin, and skips when either is missing (CI installs the
+dev extra, not the gui extra).
+"""
+
+import os
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from tex_forge.gui.theme import THEMES, build_qss
+
+_ICON_DIR = Path(__file__).resolve().parents[1] / "tex_forge" / "gui" / "assets" / "icons"
+_ICON_FILES = (
+    "app.svg",
+    "app.ico",
+    "app-16.png",
+    "app-32.png",
+    "app-256.png",
+    "folder-light.png",
+    "folder-dark.png",
+    "rom-light.png",
+    "rom-dark.png",
+    "gear-light.png",
+    "gear-dark.png",
+    "check.png",
+    "chevron-light.png",
+    "chevron-dark.png",
+)
+
+
+def test_bundled_icon_files_exist():
+    missing = [name for name in _ICON_FILES if not (_ICON_DIR / name).is_file()]
+    assert not missing, missing
+
+
+@pytest.mark.parametrize("name", ["dark", "sky", "coral"])
+def test_theme_qss_covers_interaction_states(name):
+    pal = THEMES[name]
+    assert set(pal) == set(THEMES["dark"])
+    css = build_qss(pal, check_icon="", chevron_icon="")
+    assert "QPushButton:hover" in css
+    assert "QPushButton:pressed" in css
+    assert "QPushButton:disabled" in css
+    assert "QPushButton#ExtractButton:hover" in css
+    assert "QPushButton#ExtractButton:pressed" in css
+    assert "QPushButton#ExtractButton:disabled" in css
+    assert "QLineEdit:disabled" in css
+    assert "QProgressBar" in css
+    assert pal["accent"] in css
+
+
+def test_main_window_offscreen_theme(monkeypatch, tmp_path):
+    pytest.importorskip("PySide6")
+    try:
+        from PySide6.QtWidgets import (
+            QApplication, QLabel, QProgressBar, QPushButton, QTextEdit,
+        )
+    except Exception as exc:  # pragma: no cover - importorskip already gated this
+        pytest.skip(f"PySide6 widgets unavailable: {exc}")
+
+    from tex_forge.gui import config as cfg
+
+    monkeypatch.setattr(cfg, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "CONFIG_FILE", tmp_path / "config.json")
+
+    try:
+        app = QApplication.instance() or QApplication([])
+    except Exception as exc:
+        pytest.skip(f"Qt offscreen platform unavailable: {exc}")
+
+    from tex_forge.gui.home_menu import HomeMenuWindow
+    from tex_forge.gui.theme import DARK
+
+    win = HomeMenuWindow()
+    try:
+        win.resize(1100, 800)
+        win.show()
+        app.processEvents()
+
+        qss = app.styleSheet()
+        assert DARK["accent"] in qss
+        assert "QPushButton:hover" in qss
+        assert "QPushButton:disabled" in qss
+        assert win.minimumWidth() == 900
+        assert win.minimumHeight() == 680
+        assert win.windowTitle() == "3DS Texture Forge"
+        assert not win.windowIcon().isNull()
+
+        version = win.findChild(QLabel, "VersionPill")
+        assert version is not None and version.text().startswith("v")
+        assert win.findChild(QProgressBar, "ExtractProgress") is not None
+        assert win.findChild(QTextEdit, "LogView") is not None
+        extract = win.findChild(QPushButton, "ExtractButton")
+        assert extract is not None and extract.text() == "Extract"
+    finally:
+        win.close()
+        worker = getattr(win, "_discover_worker", None)
+        if worker is not None and worker.isRunning():
+            worker.wait(3000)
+        loader = getattr(win, "_icon_loader", None)
+        if loader is not None and loader.isRunning():
+            loader.wait(2000)
+        app.processEvents()
