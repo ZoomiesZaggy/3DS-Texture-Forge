@@ -76,6 +76,29 @@ def test_tile_title_keeps_whole_words_then_ellipsizes():
     assert lines[1].startswith("Zelda")
 
 
+def test_thumb_strip_reloads_when_png_is_rewritten(tmp_path):
+    pytest.importorskip("PySide6")
+    pytest.importorskip("PIL")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PIL import Image
+    from PySide6.QtWidgets import QApplication
+
+    from tex_forge.gui.home_menu import ThumbGrid
+
+    path = tmp_path / "tex.png"
+    Image.new("RGB", (8, 8), (255, 0, 0)).save(path)
+    app = QApplication.instance() or QApplication([])
+    grid = ThumbGrid()
+    grid.show_paths([str(path)])
+    first = grid._cache[str(path)][0]
+    # Same path list, newer bytes. A coarse clock still moves if we set mtime.
+    Image.new("RGB", (8, 8), (0, 255, 0)).save(path)
+    os.utime(path, (first + 5, first + 5))
+    grid.show_paths([str(path)])
+    assert grid._cache[str(path)][0] != first
+    app.processEvents()
+
+
 def test_main_window_offscreen_theme(monkeypatch, tmp_path):
     pytest.importorskip("PySide6")
     try:

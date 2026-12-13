@@ -1213,6 +1213,7 @@ class ThumbGrid(QWidget):
         super().__init__(parent)
         self._cache: Dict[str, tuple] = {}
         self._shown: List[str] = []
+        self._signature: List[tuple] = []
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -1246,11 +1247,25 @@ class ThumbGrid(QWidget):
         self.scroll.hide()
         lay.addWidget(self.scroll)
 
+    def _file_stamp(self, path: str):
+        """mtime plus size, so an in-place rewrite is not treated as unchanged."""
+        try:
+            return (path, os.path.getmtime(path), os.path.getsize(path))
+        except OSError:
+            return (path, None, None)
+
     def show_paths(self, paths: List[str]):
         paths = [p for p in paths if p][:self.MAX]
-        if paths == self._shown:
+        signature = [self._file_stamp(path) for path in paths]
+        # Same paths are not enough: a PNG can be rewritten in place, or the
+        # first read can land on a partial file. Reload when the stamp
+        # changes, or when a previous read never produced a pixmap.
+        unchanged = signature == self._signature and all(
+            path in self._cache for path in paths)
+        if unchanged:
             return
         self._shown = list(paths)
+        self._signature = signature
         any_pix = False
         for i, lab in enumerate(self.cells):
             if i >= len(paths):
