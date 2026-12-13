@@ -43,6 +43,8 @@ textures).
   Forge metadata lives in `forge_pack_meta.json`. The NSMB2 figure
   `99D5874C5F9C5F8C` was CityHash64 of raw mip0 bytes (the new hash), not an
   in-emulator legacy match. Do not treat a synthetic hash as a ROM validation.
+  Azahar round trip 2026-12-12 (Azahar 2125.1.2, NSMB2): 9 of 12 legacy boot
+  dumps matched and were replaced in-emulator (LA8, LA4, A8, L8 only).
 - The Pica200 format enums and the Morton swizzle logic.
 - The ROM/RomFS parsers.
 
