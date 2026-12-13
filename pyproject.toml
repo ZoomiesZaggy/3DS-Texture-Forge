@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tex-forge"
-version = "2.0.0"
+version = "2.1.0"
 description = "Extract textures from Nintendo 3DS ROMs (.3ds, .cia) and emit PNGs / Azahar texture packs."
 readme = "README.md"
 license = { text = "MIT" }

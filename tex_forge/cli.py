@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
         from importlib.metadata import version as _pkg_version
         _ver = _pkg_version("tex-forge")
     except Exception:
-        _ver = "2.0.0"
+        _ver = "2.1.0"
     top.add_argument("--version", action="version",
                      version=f"%(prog)s {_ver}")
     sub = top.add_subparsers(dest="command", required=True)
