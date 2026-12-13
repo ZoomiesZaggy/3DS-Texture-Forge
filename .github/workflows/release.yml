@@ -80,7 +80,11 @@ jobs:
           $shaName = "3DS-Texture-Forge-$tag.sha256"
           Copy-Item $built $exeName
           $hash = (Get-FileHash -Algorithm SHA256 $exeName).Hash.ToLower()
-          Set-Content -Encoding ascii $shaName "$hash  $exeName"
+          # LF only. Set-Content on Windows writes CRLF, and sha256sum then
+          # treats the carriage return as part of the filename.
+          $shaPath = Join-Path (Get-Location) $shaName
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          [System.IO.File]::WriteAllText($shaPath, "$hash  $exeName`n", $utf8)
           Add-Content -Path $env:GITHUB_OUTPUT -Value "sha256=$hash"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "exe=$exeName"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "shafile=$shaName"
