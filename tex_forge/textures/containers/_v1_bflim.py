@@ -8,7 +8,7 @@ Both share the same pixel format enum and decode logic.
 import logging
 import math
 from typing import Optional, Dict, Any
-from tex_forge.core.binio import read_u16_le, read_u16_be, read_u32_le, read_u32_be
+from tex_forge.core.binio import read_u16_le, read_u16_be
 
 logger = logging.getLogger(__name__)
 
@@ -65,10 +65,16 @@ def is_bflim(data: bytes) -> bool:
     return magic in (b'FLIM', b'CLIM')
 
 
-def parse_bflim(data: bytes) -> Optional[Dict[str, Any]]:
+def parse_bflim(data: bytes, source_path: str = "") -> Optional[Dict[str, Any]]:
     """
     Parse a BFLIM or BCLIM file.
     Returns dict with: format, width, height, data (raw pixel bytes)
+
+    Footer layout (last 0x28 bytes), from pk3DS CLIMHeader / FLIMHeader
+    (pack 1, not copied): magic, BOM, header fields, then `imag` at +0x14.
+    FLIM stores format as a byte at imag+0x0E. CLIM stores format as a byte
+    at imag+0x0C. A u32 read of that CLIM byte plus the next three bytes is
+    how format 0x40192009 was logged (low byte 0x09, RGBA8).
     """
     if not is_bflim(data):
         return None
@@ -83,49 +89,74 @@ def parse_bflim(data: bytes) -> Optional[Dict[str, Any]]:
 
         is_le = (bom == 0xFFFE)
         read_u16 = read_u16_le if is_le else read_u16_be
-        read_u32 = read_u32_le if is_le else read_u32_be
 
-        # imag section follows FLIM/CLIM header at footer + 0x14
+        where = f" path={source_path}" if source_path else ""
+        # imag usually sits at footer+0x14. Some files have one extra byte
+        # in front of it: the four bytes at +0x14 are then 09 69 6d 61
+        # ('\\tima'), and the real tag starts at +0x15. Search only inside
+        # the footer window.
         imag_offset = footer_offset + 0x14
         if imag_offset + 4 > len(data):
             return None
-
-        imag_magic = data[imag_offset:imag_offset + 4]
-        if imag_magic != b'imag':
-            logger.warning(f"Expected 'imag' section, got {imag_magic!r}")
-            # Try to find it
-            for search_off in range(footer_offset + 0x10, len(data) - 4):
-                if data[search_off:search_off + 4] == b'imag':
-                    imag_offset = search_off
+        if data[imag_offset:imag_offset + 4] != b"imag":
+            found = None
+            scan_lo = footer_offset + 0x10
+            scan_hi = len(data) - 4
+            if scan_hi - scan_lo > 0x30:
+                scan_lo = scan_hi - 0x30
+            for search_off in range(max(scan_lo, 0), scan_hi + 1):
+                if data[search_off:search_off + 4] == b"imag":
+                    found = search_off
                     break
-            else:
+            snippet = data[footer_offset + 0x10:min(len(data), footer_offset + 0x28)]
+            logger.warning(
+                "imag not at footer+0x14 (got %r). magic=%r bom=%s "
+                "footer+0x10=%s found=%s%s",
+                data[imag_offset:imag_offset + 4],
+                footer_magic,
+                data[footer_offset + 4:footer_offset + 6].hex(),
+                snippet.hex(),
+                ("none" if found is None
+                 else f"+0x{found - footer_offset:X}"),
+                where,
+            )
+            if found is None:
                 return None
+            imag_offset = found
+
+        # Need width, height, and the format byte. FLIM's format is at
+        # imag+0x0E; CLIM's is at imag+0x0C. Both fit in 0x10 bytes.
+        if imag_offset < 0 or imag_offset + 0x10 > len(data):
+            logger.warning(
+                "imag header truncated at 0x%X (file len %d)%s",
+                imag_offset, len(data), where,
+            )
+            return None
 
         display_width = read_u16(data, imag_offset + 0x08)
         display_height = read_u16(data, imag_offset + 0x0A)
+        if display_width <= 0 or display_height <= 0 or display_width > 4096 or display_height > 4096:
+            logger.warning(
+                "imag dimensions %sx%s rejected%s",
+                display_width, display_height, where,
+            )
+            return None
 
         if is_bclim:
-            # BCLIM imag layout:
-            # 0x08: width (u16), 0x0A: height (u16)
-            # 0x0C: format (u32) — same enum as BFLIM but stored as u32
-            # 0x10: data_size (u32)
-            bflim_format = read_u32(data, imag_offset + 0x0C)
-            swizzle = 0
+            bflim_format = data[imag_offset + 0x0C]
+            swizzle = data[imag_offset + 0x0D]
         else:
-            # BFLIM imag layout:
-            # 0x08: width (u16), 0x0A: height (u16)
-            # 0x0C: alignment (u16)
-            # 0x0E: format (u8)
-            # 0x0F: swizzle (u8)
-            if imag_offset + 0x0F > len(data):
-                return None
             bflim_format = data[imag_offset + 0x0E]
             swizzle = data[imag_offset + 0x0F]
 
         # Map to PICA200 format
         pica_format = BFLIM_FORMAT_MAP.get(bflim_format)
         if pica_format is None:
-            logger.warning(f"BFLIM: unknown format 0x{bflim_format:02X}")
+            raw = data[imag_offset + 0x0C:imag_offset + 0x10]
+            logger.warning(
+                "BFLIM: unknown format 0x%02X (imag+0x0C bytes %s)%s",
+                bflim_format, raw.hex(), where,
+            )
             return None
 
         # Pixel data is at the start of the file, before the footer
