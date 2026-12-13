@@ -54,6 +54,28 @@ def test_theme_qss_covers_interaction_states(name):
     assert pal["accent"] in css
 
 
+def test_tile_title_keeps_whole_words_then_ellipsizes():
+    pytest.importorskip("PySide6")
+    from tex_forge.gui.home_menu import layout_two_lines
+
+    def advance(value: str) -> int:
+        return len(value)
+
+    def elide(value: str, width: int) -> str:
+        if len(value) <= width:
+            return value
+        if width <= 3:
+            return value[:width]
+        return value[:width - 3] + "..."
+
+    source = "The Legend of Zelda - Ocarina of Time 3D"
+    lines = layout_two_lines(source, 18, advance, elide)
+    assert lines[0] == "The Legend of"
+    assert all(word in source.split() for word in lines[0].split())
+    assert lines[1].endswith("...")
+    assert lines[1].startswith("Zelda")
+
+
 def test_main_window_offscreen_theme(monkeypatch, tmp_path):
     pytest.importorskip("PySide6")
     try:

@@ -76,6 +76,40 @@ def _esc(text: str) -> str:
             .replace(">", "&gt;"))
 
 
+def layout_two_lines(text: str, width: int, advance, elide) -> List[str]:
+    """Fit a title into two lines.
+
+    Line 1 keeps whole words. If anything remains, line 2 is that remainder,
+    ellipsized when it does not fit. `advance(text)` is the pixel width.
+    `elide(text, width)` returns the ellipsized string.
+    """
+    words = text.split()
+    if not words or width <= 0:
+        return []
+
+    def pack(start: int):
+        current = words[start]
+        index = start + 1
+        while index < len(words):
+            trial = current + " " + words[index]
+            if advance(trial) <= width:
+                current = trial
+                index += 1
+            else:
+                break
+        if advance(current) > width:
+            current = elide(current, width)
+        return current, index
+
+    first, index = pack(0)
+    if index >= len(words):
+        return [first]
+    rest = " ".join(words[index:])
+    if advance(rest) <= width:
+        return [first, rest]
+    return [first, elide(rest, width)]
+
+
 # Rounded humanist sans, bundled (OFL). Resolved through _asset so it works both
 # from source and from a PyInstaller bundle. Falls back to a rounded stack.
 FONT_FAMILY = "Nunito"
@@ -581,7 +615,7 @@ class CheckerPreview(QLabel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pix: Optional[QPixmap] = None
-        self.setMinimumSize(180, 96)
+        self.setMinimumSize(140, 48)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._placeholder = "Select a game to load it onto the stage"
         self._opacity = QGraphicsOpacityEffect(self)
@@ -637,10 +671,15 @@ class CheckerPreview(QLabel):
 # ==============================================================
 
 class Stage(QWidget):
+    """Selected-game band. Compact until a ROM is loaded, then tall enough
+    for the metadata rows."""
+
+    density_changed = Signal(bool)  # True when the band is compact
+
     def __init__(self, parent=None):
         super().__init__(parent)
         _named(self, "Stage")
-        self.setMinimumHeight(160)
+        self._compact = True
         self._meta = None  # ("dim"|"err"|"rows", title, payload)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(16, 12, 16, 12)
@@ -669,6 +708,29 @@ class Stage(QWidget):
         meta_box = QWidget()
         meta_box.setLayout(meta)
         lay.addWidget(meta_box, 2)
+        self._apply_density(True)
+
+    def is_compact(self) -> bool:
+        return self._compact
+
+    def _apply_density(self, compact: bool):
+        """Short band while idle. Taller once a game or a run is on screen."""
+        if getattr(self, "_density_ready", False) and self._compact == compact:
+            return
+        self._density_ready = True
+        self._compact = compact
+        if compact:
+            self.setMinimumHeight(72)
+            self.setMaximumHeight(92)
+            self.preview.setMinimumHeight(48)
+            self.preview.setMaximumHeight(68)
+        else:
+            self.setMinimumHeight(140)
+            self.setMaximumHeight(168)
+            self.preview.setMinimumHeight(96)
+            self.preview.setMaximumHeight(16777215)
+        self.updateGeometry()
+        self.density_changed.emit(compact)
 
     def _paint_meta(self):
         if not self._meta:
@@ -692,12 +754,14 @@ class Stage(QWidget):
             self.fields.setText("")
 
     def show_loading(self, filepath: str):
+        self._apply_density(False)
         self._meta = ("dim", "Loading...", f"Reading {os.path.basename(filepath)}")
         self._paint_meta()
         self.preview.set_pixmap(None)
         self.preview.set_placeholder("Reading ROM...")
 
     def show_metadata(self, filepath: str, result: Dict):
+        self._apply_density(False)
         if not result.get("success"):
             if result.get("is_encrypted"):
                 self._meta = ("err", "ROM is encrypted",
@@ -731,6 +795,7 @@ class Stage(QWidget):
 
     def show_extracting(self, game_name: str, current: int, total: int,
                         decoded_ok: int):
+        self._apply_density(False)
         pct = (current / total * 100) if total else 0
         rows = [
             ("Progress", f"{current}/{total} files ({pct:.0f}%)"),
@@ -743,6 +808,7 @@ class Stage(QWidget):
     def show_texture(self, game_name: str, png_path: str, rec: dict,
                     summary: dict):
         """Show one decoded texture as the stage sample, with real metadata."""
+        self._apply_density(False)
         pix = QPixmap(png_path) if png_path else None
         self.preview.set_pixmap(pix)
         if pix is None or pix.isNull():
@@ -787,7 +853,7 @@ class IconPlate(QWidget):
         super().__init__(parent)
         self._initials = initials
         self._pix: Optional[QPixmap] = None
-        self.setFixedHeight(76)
+        self.setFixedHeight(62)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
     def set_icon(self, pix: Optional[QPixmap]):
@@ -828,11 +894,54 @@ class IconPlate(QWidget):
         p.end()
 
 
+class TwoLineTitle(QWidget):
+    """Two centered lines. Extra words end on line 2 with an ellipsis."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self._full = text
+        font = QFont(FONT_FAMILY)
+        font.setPixelSize(11)
+        self.setFont(font)
+        self.setFixedHeight(self.fontMetrics().lineSpacing() * 2 + 2)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setToolTip(text)
+
+    def set_text(self, text: str):
+        self._full = text
+        self.setToolTip(text)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        painter.setPen(QColor(THEME["text"]))
+        painter.setFont(self.font())
+        metrics = painter.fontMetrics()
+        width = max(1, self.width())
+
+        def advance(value: str) -> int:
+            return metrics.horizontalAdvance(value)
+
+        def elide(value: str, limit: int) -> str:
+            return metrics.elidedText(value, Qt.TextElideMode.ElideRight, limit)
+
+        lines = layout_two_lines(self._full, width, advance, elide)
+        line_h = metrics.lineSpacing()
+        for index, line in enumerate(lines):
+            painter.drawText(
+                QRectF(0, index * line_h, self.width(), line_h),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                line,
+            )
+        painter.end()
+
+
 class GameTile(QFrame):
     clicked = Signal(str)
 
-    TILE_W = 118
-    TILE_H = 128
+    TILE_W = 120
+    TILE_H = 116
 
     def __init__(self, filepath: str, parent=None):
         super().__init__(parent)
@@ -844,20 +953,14 @@ class GameTile(QFrame):
         self.setProperty("selected", "false")
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 8, 8, 6)
-        lay.setSpacing(4)
+        lay.setContentsMargins(6, 6, 6, 4)
+        lay.setSpacing(2)
 
         self.plate = IconPlate(self._initials(filepath))
         lay.addWidget(self.plate)
 
-        self.name_label = QLabel(os.path.basename(filepath))
-        self.name_label.setWordWrap(True)
-        self.name_label.setAlignment(
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
-        )
-        self.name_label.setFixedHeight(32)
-        self.name_label.setAttribute(
-            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        visible = os.path.splitext(os.path.basename(filepath))[0]
+        self.name_label = TwoLineTitle(visible)
         lay.addWidget(self.name_label)
 
         self.setToolTip(filepath)
@@ -1075,7 +1178,7 @@ class LogView(QWidget):
         self.view.setReadOnly(True)
         self.view.setAcceptRichText(False)
         self.view.setUndoRedoEnabled(False)
-        self.view.setMinimumHeight(88)
+        self.view.setMinimumHeight(36)
         lay.addWidget(self.view)
 
     def append_line(self, text: str, kind: str = "info"):
@@ -1190,6 +1293,24 @@ class ThumbGrid(QWidget):
                 if len(self._cache) <= 32:
                     break
         return scaled
+
+
+class ThumbListWorker(QThread):
+    """Directory walk for the thumbnail strip. Pixmaps stay on the GUI thread."""
+
+    listed = Signal(str, list)  # output_dir, paths
+
+    def __init__(self, output_dir: str, extra: str, cap: int):
+        super().__init__()
+        self.output_dir = output_dir
+        self.extra = extra
+        self.cap = cap
+
+    def run(self):
+        paths = get_output_previews(self.output_dir, max_count=self.cap)
+        if self.extra and self.extra not in paths:
+            paths = [self.extra, *paths][:self.cap]
+        self.listed.emit(self.output_dir, paths)
 
 
 class ProgressPanel(QWidget):
@@ -1368,8 +1489,8 @@ class Workbench(QWidget):
         log_lay = QVBoxLayout(log_box)
         log_lay.setContentsMargins(8, 6, 8, 6)
         self.log = LogView()
-        self.log.view.setMinimumHeight(72)
-        self.log.view.setMaximumHeight(88)
+        self.log.view.setMinimumHeight(36)
+        self.log.view.setMaximumHeight(52)
         log_lay.addWidget(self.log)
         root.addWidget(log_box)
 
@@ -1451,13 +1572,17 @@ class Workbench(QWidget):
         self.queue_label.setObjectName("SectionLabel")
         qhead.addWidget(self.queue_label)
         qhead.addStretch(1)
+        self.btn_queue_fold = QPushButton("Hide")
+        self.btn_queue_fold.setToolTip("Collapse or expand the queue list.")
+        self.btn_queue_fold.clicked.connect(self._toggle_queue)
+        qhead.addWidget(self.btn_queue_fold)
         self.btn_clear = QPushButton("Clear Queue")
         self.btn_clear.clicked.connect(self._clear_queue)
         qhead.addWidget(self.btn_clear)
         lay.addLayout(qhead)
 
         self.queue_list = QListWidget()
-        self.queue_list.setFixedHeight(112)
+        self.queue_list.setFixedHeight(64)
         self.queue_list.setToolTip("Double-click a completed job to open its "
                                    "output folder. Right-click to remove an "
                                    "item.")
@@ -1652,6 +1777,7 @@ class Workbench(QWidget):
         for tile in self._tiles:
             tile._apply_style()
             tile.plate.update()
+            tile.name_label.update()
 
     # ---- grid population ----
 
@@ -1790,6 +1916,11 @@ class Workbench(QWidget):
         self.btn_start.setEnabled(bool(self.queued_jobs()) and not running)
         self.btn_stop.setEnabled(running)
 
+    def _toggle_queue(self):
+        show = not self.queue_list.isVisible()
+        self.queue_list.setVisible(show)
+        self.btn_queue_fold.setText("Hide" if show else "Show")
+
     def _clear_queue(self):
         # Remove everything not currently RUNNING. QUEUED jobs are exactly
         # what someone pressing "Clear Queue" wants gone.
@@ -1910,6 +2041,9 @@ class HomeMenuWindow(QMainWindow):
         self._session_games = 0
         self._elapsed_origin: Optional[float] = None
         self._last_thumb_refresh = 0.0
+        self._thumb_worker: Optional[ThumbListWorker] = None
+        self._thumb_pending: Optional[tuple] = None
+        self._thumb_request: Optional[tuple] = None
         self._log_handler: Optional[_GuiLogHandler] = None
         self._log_bridge = _LogBridge(self)
         self._log_bridge.line.connect(self._on_log_line)
@@ -1948,7 +2082,8 @@ class HomeMenuWindow(QMainWindow):
         self.split.addWidget(self.workbench)
         self.split.setStretchFactor(0, 0)
         self.split.setStretchFactor(1, 1)
-        self.split.setSizes([168, 640])
+        self.stage.density_changed.connect(self._on_stage_density)
+        self._on_stage_density(self.stage.is_compact())
         root.addWidget(self.split, 1)
 
         self.workbench.tile_selected.connect(self._on_tile_selected)
@@ -1999,13 +2134,44 @@ class HomeMenuWindow(QMainWindow):
             return
         self.workbench.progress.set_elapsed(time.monotonic() - self._elapsed_origin)
 
+    def _on_stage_density(self, compact: bool):
+        if compact:
+            self.split.setSizes([88, 820])
+        else:
+            self.split.setSizes([152, 760])
+
     def _refresh_thumbs_for(self, output_dir: str, extra: str = ""):
+        """List PNGs off the UI thread. The strip still caps at ThumbGrid.MAX."""
         if not output_dir:
             return
-        paths = get_output_previews(output_dir, max_count=ThumbGrid.MAX)
-        if extra and extra not in paths:
-            paths = [extra, *paths][:ThumbGrid.MAX]
+        self._thumb_pending = (output_dir, extra)
+        if self._thumb_worker is not None and self._thumb_worker.isRunning():
+            return
+        self._start_thumb_list()
+
+    def _start_thumb_list(self):
+        if not self._thumb_pending:
+            return
+        output_dir, extra = self._thumb_pending
+        self._thumb_pending = None
+        self._thumb_request = (output_dir, extra)
+        worker = ThumbListWorker(output_dir, extra, ThumbGrid.MAX)
+        self._thumb_worker = worker
+        worker.listed.connect(self._on_thumbs_listed)
+        worker.finished.connect(lambda w=worker: self._reap_thumb_worker(w))
+        worker.start()
+
+    def _on_thumbs_listed(self, output_dir: str, paths: list):
+        if self._thumb_request and self._thumb_request[0] != output_dir:
+            return
         self.workbench.thumbs.show_paths(paths)
+
+    def _reap_thumb_worker(self, worker: "ThumbListWorker"):
+        if self._thumb_worker is worker:
+            self._thumb_worker = None
+        worker.deleteLater()
+        if self._thumb_pending:
+            self._start_thumb_list()
 
     # ---- drag and drop ----
 
@@ -2451,6 +2617,9 @@ class HomeMenuWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._elapsed_timer.stop()
+        self._thumb_pending = None
+        if self._thumb_worker is not None and self._thumb_worker.isRunning():
+            self._thumb_worker.wait(2000)
         self._detach_log_handler()
         if self._icon_loader and self._icon_loader.isRunning():
             self._icon_loader.stop()
