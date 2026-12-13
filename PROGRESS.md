@@ -36,10 +36,10 @@ textures).
 
 ### Fragile, validated, off-limits for UI convenience
 
-- The CityHash64 Azahar hash pipeline (validated against NSMB2). Azahar packs
-  are drop-in: `tex1_<W>x<H>_<CityHash64>_<code>_mip0.png` filenames + a minimal
-  `pack.json` pinning `use_new_hash: false`; Forge metadata lives separately in
-  `forge_pack_meta.json`.
+- The CityHash64 Azahar filename pipeline. Filenames look like
+  `tex1_<W>x<H>_<CityHash64>_<code>_mip0.png`. A raw-mip0 digest cited in
+  older notes is not a confirmed legacy (`use_new_hash` false) lookup key.
+  Forge metadata lives in `forge_pack_meta.json`.
 - The Pica200 format enums and the Morton swizzle logic.
 - The ROM/RomFS parsers.
 
@@ -70,12 +70,9 @@ new UI must use the 4-arg form.
 ## GUI state
 
 - `tex_forge/gui/entry.py` is the entry point: `python -m tex_forge.gui.entry`.
-  It installs `config`/`backend` shims under legacy top-level module names so
-  the vendored v1 UI imports resolve, then launches `_gui_app_v1.MainWindow`.
-- `tex_forge/gui/_gui_app_v1.py` (1925 lines): the current PySide6 UI. Dark
-  three-panel layout (sidebar tabs: Extract/Library/Queue/Pack/History/Settings;
-  main stack; details panel; status bar). Verified to construct cleanly headless
-  (QT_QPA_PLATFORM=offscreen) on 2026-06-07 with PySide6 6.11.0.
+  It launches `home_menu.HomeMenuWindow`. That is the current UI.
+- `tex_forge/gui/_gui_app_v1.py` is the previous PySide6 window. It stays in
+  the tree for reference and is not what `entry.py` opens.
 - `tex_forge/gui/_gui_entry_v1.py`: older vendored entry (superseded by
   entry.py).
 
