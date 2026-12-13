@@ -1,5 +1,8 @@
 numpy>=1.24
 Pillow>=10.0
 xxhash>=3.0
-PySide6>=6.6   ; extra == "gui"
-pyinstaller>=6.0 ; extra == "build"
+
+# Optional groups live in pyproject.toml, not as pip environment markers:
+#   pip install -e ".[gui]"    PySide6
+#   pip install -e ".[build]"  PyInstaller
+#   pip install -e ".[dev]"    pytest

@@ -35,3 +35,6 @@ tex-forge-gui = "tex_forge.gui.entry:main"
 
 [tool.setuptools.packages.find]
 include = ["tex_forge*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

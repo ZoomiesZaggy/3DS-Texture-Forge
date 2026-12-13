@@ -888,3 +888,14 @@ Read against Azahar master `8a4f2cbe3ff5427423d06b411dc344b1b1dda317` (2026-12-1
 - `ReadConfig` requires `options.skip_mipmap`, `options.flip_png_files`, `options.use_new_hash`, then `textures`. A top-level `use_new_hash` is not read. If the file is missing, `FindCustomTextures` sets `use_new_hash = false` and `skip_mipmap = true`. The member default before that is `use_new_hash{true}`.
 
 Forge now hashes the legacy buffer (mip0 only) and writes `pack.json` with those three option keys, `use_new_hash` false, `flip_png_files` true (Forge PNGs are top-down, matching dumps), `skip_mipmap` true, and `textures: {}`. Synthetic fixtures lock the buffer. No ROM and no Azahar process were run for this correction.
+
+## 2026-12-12 issue 5: Azahar round trip
+
+Run on Windows with Azahar 2125.1.2 (HEAD-308a9b1), Vulkan, against New Super Mario Bros. 2 (USA), title 000400000007AE00, with Forge at `da8914f` (merged as `e00d880`).
+
+- Dump: `load/textures/<TID>/pack.json` set to the Forge options (`use_new_hash` false), dumping on, 90 s of boot. Azahar dumped 12 power-of-two textures.
+- Match by hash: master `d152075` 0 of 12, the fix 9 of 12 (Azahar formats 5 IA8, 7 I8, 8 A8, 9 IA4; sizes 8x8 to 32x64). The 3 misses (128x128 RGBA4, 128x512 A4, 256x512 IA4) have no Forge texture of that size and format, so they are an extraction gap, not a hash gap.
+- Load: a pack of every Forge PNG recolored to solid magenta, custom textures on. `Unable to find replacement` fired only for the unmatched texture and two framebuffers.
+- Replacement proof: with dumping and custom textures both on, Azahar still dumped the 3 unmatched textures and none of the 9 matched ones. Azahar sets `SurfaceFlagBits::Custom` only when `GetMaterial` returns a pack material and does not dump custom surfaces.
+- Not covered: ETC1, ETC1A4, RGBA8, RGB8, RGB565, RGB5A1, RGBA4 (no such texture appeared in the boot window), and orientation of non-uniform replacements.
+- Note: Azahar named E9E3B858C9BA40A0 format 7 while Forge names it 9. Lookup ignores the format field.

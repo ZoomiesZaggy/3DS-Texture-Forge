@@ -208,7 +208,7 @@ The format docs scattered across the codebase point at:
 python3 -m pytest tests/ -v
 ```
 
-124 tests cover: morton tables vs. mathematical definition, every PICA200 format
+The suite under `tests/` covers: morton tables vs. mathematical definition, every PICA200 format
 decoding zero-input cleanly, all compressors round-tripping known inputs
 (including hand-built CRILAYLA streams), archive detection and priority order,
 output writers (manifest / failures / summary / quality report), pack-builder
@@ -222,16 +222,16 @@ staging mode, and pipeline graceful-failure paths, multi-content CIA chunk-recor
 - ✅ All texture container parsers from v1 ported (12 plugins; BCH/CGFX/CTPK/CTXB/CMB/BFLIM/jIMG/Shinen/STEX/Capcom-TEX/GDB1/IMGC)
 - ✅ Level-5 flat archive (Fantasy Life) restored: entries are LZ-decompressed and scanned for the CGFX/BCH/CTPK/CTXB container embedded behind the resource header. Fantasy Life extracts 10,254 textures again (matches the v1 reference exactly)
 - ✅ Level-5 Huffman child-offset corrected (byte-vs-word + alignment base) and moved off the pure-Python per-bit path (numpy bit pre-expansion, python fallback retained). Cross-checked byte-for-byte against an independent from-GBATEK-spec decoder. Note: no reachable ROM exercises this path (Fantasy Life uses LZ11 + CGFX, not Huffman), so it has no on-ROM validation yet
-- 🟡 Azahar legacy lookup hash (`use_new_hash: false`) is CityHash64 of the mip0 surface after a tiled decode into Azahar's bottom-up buffer, not CityHash64 of the raw GPU bytes. Color formats stay in native byte order. Texture formats expand to 4 bytes per pixel (A8/A4 force RGB to 0; RG8 is `(stored[1], stored[0], 0, 255)`). The earlier cobKoopaCastle value `99D5874C5F9C5F8C` is CityHash64 of the raw 8192-byte ETC1 mip0, which is the new-hash input, not the legacy one this pack pins. No in-emulator load has confirmed the filename yet.
+- ✅ Azahar legacy lookup hash (`use_new_hash: false`) is CityHash64 of the mip0 surface after a tiled decode into Azahar's bottom-up buffer, not CityHash64 of the raw GPU bytes. Color formats stay in native byte order. Texture formats expand to 4 bytes per pixel (A8/A4 force RGB to 0; RG8 is `(stored[1], stored[0], 0, 255)`). The earlier cobKoopaCastle value `99D5874C5F9C5F8C` is CityHash64 of the raw 8192-byte ETC1 mip0, which is the new-hash input, not the legacy one this pack pins. Azahar round trip (Azahar 2125.1.2, New Super Mario Bros. 2, 2026-12-12): of 12 textures Azahar dumped in legacy mode during boot, 9 match Forge filenames by hash (LA8, LA4, A8, L8) and all 9 were replaced in-emulator by a Forge pack; the other 3 are textures Forge does not extract. ETC1, ETC1A4, RGBA8, RGB8, RGB565, RGB5A1, RGBA4 and the remaining formats are covered by unit tests and synthetic fixtures only. Orientation of non-uniform replacement images is not yet checked in-emulator.
 - ✅ CLI parity with v1: `extract`, `scan`, `report`, `build-pack`, `import-dump`
 - ✅ Multi-content CIA extraction: `extract` walks content 0 + update/DLC CFAs, tags each manifest record with `source_content`, shares dedup across contents; the GUI (scan + extract) is multi-content aware too
-- ✅ GUI uses the new pipeline (vendored v1 UI for now)
+- ✅ GUI uses the new pipeline. `tex_forge.gui.entry` launches the HOME Menu UI (`home_menu.py`). `_gui_app_v1.py` remains in the tree as a reference and is not the default window.
 - ✅ Manifest writer (schema v2), failures.json, unknown_files.json, summary.json
 - ✅ Quality report (JSON + TXT) with format-aware suspicion thresholds
 - ✅ Contact sheet generator
 - ✅ Pack builder (azahar / mapped / staging). Azahar packs are drop-in: `tex1_<W>x<H>_<CityHash64>_<code>_mip0.png` filenames plus a `pack.json` Azahar's `ReadConfig` actually parses (`options.skip_mipmap`, `options.flip_png_files`, `options.use_new_hash: false`, and an empty `textures` object). Forge's own metadata lives in `forge_pack_meta.json`.
 - 🔧 Deferred: teaching the CGFX parser to report the real `mip0_size` / `mip_count` so the manifest is honest (the Azahar hash-site slice is the correct fix in the meantime)
 - 🔧 Deferred gate: the Level-5 Huffman correctness and perf changes are unit-tested against canonical fixtures and an independent decoder, but no reachable ROM exercises the path (a full Fantasy Life extraction was instrumented and made 0 Huffman calls), so the on-ROM wall-clock gate is still outstanding (see `docs/CODE_OVERVIEW.md`)
-- 🟡 Deferred confirmation: an Azahar in-emulator load of a Forge pack. The legacy hash matches a reading of Azahar `ComputeHash` (commit 8a4f2cbe) and synthetic fixtures, not a running emulator.
+- 🟡 Partial Azahar confirmation: the legacy hash is confirmed in a running emulator for LA8, LA4, A8 and L8 textures (9 of 12 NSMB2 boot textures, see issue #5). ETC1, RGBA8, RGB565 and the other formats still rest on unit tests and synthetic fixtures.
 
 The reference v1 codebase still lives at `outputs/reference/3DS-Texture-Forge-1.1/`.

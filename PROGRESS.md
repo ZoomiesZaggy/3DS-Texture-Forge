@@ -43,6 +43,8 @@ textures).
   Forge metadata lives in `forge_pack_meta.json`. The NSMB2 figure
   `99D5874C5F9C5F8C` was CityHash64 of raw mip0 bytes (the new hash), not an
   in-emulator legacy match. Do not treat a synthetic hash as a ROM validation.
+  Azahar round trip 2026-12-12 (Azahar 2125.1.2, NSMB2): 9 of 12 legacy boot
+  dumps matched and were replaced in-emulator (LA8, LA4, A8, L8 only).
 - The Pica200 format enums and the Morton swizzle logic.
 - The ROM/RomFS parsers.
 
@@ -73,12 +75,9 @@ new UI must use the 4-arg form.
 ## GUI state
 
 - `tex_forge/gui/entry.py` is the entry point: `python -m tex_forge.gui.entry`.
-  It installs `config`/`backend` shims under legacy top-level module names so
-  the vendored v1 UI imports resolve, then launches `_gui_app_v1.MainWindow`.
-- `tex_forge/gui/_gui_app_v1.py` (1925 lines): the current PySide6 UI. Dark
-  three-panel layout (sidebar tabs: Extract/Library/Queue/Pack/History/Settings;
-  main stack; details panel; status bar). Verified to construct cleanly headless
-  (QT_QPA_PLATFORM=offscreen) on 2026-06-07 with PySide6 6.11.0.
+  It launches `home_menu.HomeMenuWindow`. That is the current UI.
+- `tex_forge/gui/_gui_app_v1.py` is the previous PySide6 window. It stays in
+  the tree for reference and is not what `entry.py` opens.
 - `tex_forge/gui/_gui_entry_v1.py`: older vendored entry (superseded by
   entry.py).
 
