@@ -312,7 +312,12 @@ class ExtractionPipeline:
                 try:
                     _, file_data = romfs.read_file_by_index(file_idx)
                 except Exception as e:
-                    logger.warning("Cannot read %s: %s", file_path, e)
+                    logger.warning(
+                        "Cannot read %s: %s (list index %d, parser files %d, "
+                        "virtual entries %d)",
+                        file_path, e, file_idx, len(romfs.files),
+                        len(smash_virtual),
+                    )
                     continue
             if len(file_data) < 8:
                 continue

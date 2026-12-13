@@ -67,9 +67,8 @@ def smash_virtual_entries(
 
     dt_rom_off = dt_entry[1]
     virtual: Dict[int, Tuple[int, int, int]] = {}
-    v_base = len(files)
 
-    for si, (h, dt_off, comp_sz) in enumerate(parse_ls(ls_raw)):
+    for h, dt_off, comp_sz in parse_ls(ls_raw):
         if comp_sz < 100 or comp_sz > 50 * 1024 * 1024:
             continue
 
@@ -79,7 +78,12 @@ def smash_virtual_entries(
         if not _has_zlib_magic(probe):
             continue
 
-        v_idx = v_base + si
+        # Key by the index this append will occupy. `si` is the ls row,
+        # and rows are skipped above, so v_base+si does not match the
+        # appended slot. The extractor then calls read_file_by_index on a
+        # list the RomFS parser never grew, which raises
+        # "RomFS file index N out of range" for dt_smash_*.bch.
+        v_idx = len(files)
         virtual[v_idx] = (dt_rom_off, dt_off, comp_sz)
         files.append((f"dt_smash_{h:08X}.bch", 0, comp_sz))
 
