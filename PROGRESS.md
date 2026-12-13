@@ -36,10 +36,13 @@ textures).
 
 ### Fragile, validated, off-limits for UI convenience
 
-- The CityHash64 Azahar filename pipeline. Filenames look like
-  `tex1_<W>x<H>_<CityHash64>_<code>_mip0.png`. A raw-mip0 digest cited in
-  older notes is not a confirmed legacy (`use_new_hash` false) lookup key.
-  Forge metadata lives in `forge_pack_meta.json`.
+- The CityHash64 Azahar hash pipeline. Filenames are
+  `tex1_<W>x<H>_<CityHash64>_<code>_mip0.png`. With `use_new_hash` false the
+  hash covers the legacy decoded mip0 buffer (bottom-up, format-specific),
+  not the raw tiled upload. `pack.json` uses Azahar's `options` object.
+  Forge metadata lives in `forge_pack_meta.json`. The NSMB2 figure
+  `99D5874C5F9C5F8C` was CityHash64 of raw mip0 bytes (the new hash), not an
+  in-emulator legacy match. Do not treat a synthetic hash as a ROM validation.
 - The Pica200 format enums and the Morton swizzle logic.
 - The ROM/RomFS parsers.
 
