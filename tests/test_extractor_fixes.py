@@ -200,6 +200,65 @@ def test_azahar_hash_covers_mip0_only_for_mipped_texture(monkeypatch):
         assert single_legacy != azahar_hash_hex(single_data)
 
 
+def test_decode_failure_is_written_to_failures_json(patched):
+    """A decoder that returns None must land in failures.json, with path,
+    parser, and error, and must still increment textures_failed."""
+    def boom(file_data, file_path, title_id="", scan_all=False):
+        yield Texture(
+            name="bad", width=8, height=8,
+            format=int(PicaFormat.RGBA8), data=BLOB_A,
+            parser_used="ctpk", source_file=file_path,
+        )
+
+    patched.setattr(extractor, "extract_textures", boom)
+    patched.setattr(extractor, "decode", lambda *a, **k: None)
+
+    with tempfile.TemporaryDirectory() as td:
+        pipe, summary = _run(
+            td, write_contact_sheet=False, write_quality_report=False,
+        )
+        assert summary["textures_decoded_ok"] == 0
+        assert summary["textures_failed"] == 1
+        assert len(pipe.failures) == summary["textures_failed"]
+        with open(os.path.join(td, "failures.json")) as f:
+            payload = json.load(f)
+        assert payload["count"] == 1
+        rec = payload["failures"][0]
+        assert rec["source_file_path"] == "ui/menu.bch"
+        assert rec["parser_used"] == "ctpk"
+        assert rec["error"] == "decoder returned None"
+        assert rec["reason"] == rec["error"]
+
+
+def test_bch_solid_reject_is_written_and_still_counted(patched):
+    """BCH solid-color rejects used to increment textures_failed and then
+    vanish, leaving failures.json empty. The count stays a failure; the
+    record is now written."""
+    solid = bytes([0xFF, 0x10, 0x20, 0x30]) * 64
+
+    def one(file_data, file_path, title_id="", scan_all=False):
+        yield Texture(
+            name="flat", width=8, height=8,
+            format=int(PicaFormat.RGBA8), data=solid,
+            parser_used="bch", source_file=file_path,
+        )
+
+    patched.setattr(extractor, "extract_textures", one)
+
+    with tempfile.TemporaryDirectory() as td:
+        pipe, summary = _run(
+            td, write_contact_sheet=False, write_quality_report=False,
+        )
+        assert summary["textures_decoded_ok"] == 0
+        assert summary["textures_failed"] == 1
+        assert len(pipe.failures) == 1
+        with open(os.path.join(td, "failures.json")) as f:
+            rec = json.load(f)["failures"][0]
+        assert rec["source_file_path"] == "ui/menu.bch"
+        assert rec["parser_used"] == "bch"
+        assert rec["error"] == "BCH filter: solid color"
+
+
 def test_filter_tail_peek_catches_bflim_footer():
     f = FileFilter()
     # extensionless path outside any texture dir: only magic can save it
