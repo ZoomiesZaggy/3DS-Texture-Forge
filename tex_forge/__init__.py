@@ -9,4 +9,4 @@ Public surface area: import the things you need from their canonical modules.
     from tex_forge.textures.formats import PicaFormat
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
