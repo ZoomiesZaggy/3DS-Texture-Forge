@@ -52,6 +52,7 @@ def make_record(
     duplicate_of: str = "",
     source_content: str = "",
     raw_dump_path: str = "",
+    classification: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     rec: Dict[str, Any] = {
         "id": tex_id,
@@ -86,6 +87,13 @@ def make_record(
         rec["raw_dump_path"] = raw_dump_path
     if quality:
         rec["quality"] = quality
+    if classification is not None:
+        # Stage 2 classification tags (solid_color, thin_strip,
+        # low_color). Descriptive metadata only; see
+        # tex_forge/pipeline/classify.py. Present on every record that
+        # went through decode; absent on list_only and raw dedup hits,
+        # which were never decoded in this run.
+        rec["classification"] = classification
     return rec
 
 
@@ -128,6 +136,19 @@ def write_failures(output_dir: str, failures: List[Dict[str, Any]]) -> str:
     os.makedirs(output_dir, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"count": len(failures), "failures": failures}, f, indent=2)
+    return path
+
+
+def write_filtered(output_dir: str, filtered: List[Dict[str, Any]]) -> str:
+    """Write filtered.json: textures excluded by an explicitly enabled
+    optional filter (stage 3). This is a separate file and a separate
+    count from failures.json on purpose: a filtered texture decoded
+    fine and is not a failure. Empty when no filter is enabled, which
+    is the default."""
+    path = os.path.join(output_dir, "filtered.json")
+    os.makedirs(output_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"count": len(filtered), "filtered": filtered}, f, indent=2)
     return path
 
 

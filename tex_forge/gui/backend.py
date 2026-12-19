@@ -124,6 +124,10 @@ def run_extraction(
             dedup=options.get("dedup", False),
             dump_raw=options.get("dump_raw", False),
             verbose=options.get("verbose", False),
+            # Optional filtering stays off unless the GUI passes
+            # explicit exclude_tags; there is no GUI toggle yet, so
+            # GUI extraction is always complete by default.
+            exclude_tags=tuple(options.get("exclude_tags", ())),
         )
         progress = CallableProgress(progress_callback) if progress_callback else None
         pipe = ExtractionPipeline(

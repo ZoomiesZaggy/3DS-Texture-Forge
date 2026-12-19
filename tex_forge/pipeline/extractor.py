@@ -6,6 +6,19 @@ delegated to small, testable helpers:
     classify_file (scanner) -> archive recursion (scanner) -> texture decode
                             -> dedup -> quality metrics -> PNG write -> manifest record
 
+Pipeline stages (see docs/extraction-filtering-adr.md). Complete
+extraction is the default: every structurally valid decoded texture is
+extracted. The stages are separate, with separate counts:
+  1. structural validation: parse, bounds, decode. Only these are
+     extraction failures (failures.json, textures_failed).
+  2. classification: descriptive tags from tex_forge.pipeline.classify
+     (solid_color, thin_strip, low_color). Metadata, never a failure.
+  3. optional filtering: off unless ExtractOptions.exclude_tags names
+     tags; exclusions land in filtered.json (textures_filtered).
+  4. deduplication: its own count (textures_duplicate).
+  5. quality diagnostics: suspicious flags, report only
+     (suspicious_outputs, alias quality_diagnostics).
+
 Public usage:
 
     from tex_forge import ExtractionPipeline, ExtractOptions
@@ -40,6 +53,7 @@ from tex_forge.output import (
     sanitise_subdir,
     save_png,
     write_failures,
+    write_filtered,
     write_manifest,
     write_quality_report,
     write_summary,
@@ -51,6 +65,7 @@ from tex_forge.pipeline.adapters import (
     parse_gdb1_pair_from_index,
     smash_virtual_entries,
 )
+from tex_forge.pipeline.classify import classify_texture
 from tex_forge.pipeline.dedup import Deduper
 from tex_forge.pipeline.filter import FileFilter
 from tex_forge.pipeline.progress import NullProgress, ProgressCallback
@@ -98,6 +113,12 @@ class ExtractOptions:
     write_contact_sheet: bool = True
     write_quality_report: bool = True
     skip_known_audio: bool = True
+    # Stage 3, optional filtering. Empty (the default) extracts every
+    # structurally valid texture. Naming a classification tag here
+    # (for example ("solid_color",)) excludes decoded textures carrying
+    # that tag; they are counted as textures_filtered, never as
+    # failures. Tag names live in tex_forge/pipeline/classify.py.
+    exclude_tags: tuple = ()
 
 
 @dataclass(slots=True)
@@ -159,6 +180,7 @@ class ExtractionPipeline:
     # Populated after .run()
     records: List[Dict[str, Any]] = field(default_factory=list, init=False)
     failures: List[Dict[str, Any]] = field(default_factory=list, init=False)
+    filtered: List[Dict[str, Any]] = field(default_factory=list, init=False)
     summary:  Dict[str, Any]      = field(default_factory=dict, init=False)
 
     # ── public entry ─────────────────────────────────────────────────────
@@ -185,6 +207,7 @@ class ExtractionPipeline:
         files_scanned = 0
         decoded_ok = 0
         decoded_fail = 0
+        filtered_count = 0
         suspicious_count = 0
         per_content: List[Dict[str, Any]] = []
 
@@ -195,6 +218,7 @@ class ExtractionPipeline:
             files_scanned   += stats["files_scanned"]
             decoded_ok       += stats["decoded_ok"]
             decoded_fail     += stats["decoded_fail"]
+            filtered_count   += stats["filtered"]
             suspicious_count += stats["suspicious"]
             if src.source_content:
                 per_content.append({
@@ -203,6 +227,7 @@ class ExtractionPipeline:
                     "files_scanned":       stats["files_scanned"],
                     "textures_decoded_ok": stats["decoded_ok"],
                     "textures_failed":     stats["decoded_fail"],
+                    "textures_filtered":   stats["filtered"],
                 })
 
         # Drain the PNG-writer pool
@@ -222,18 +247,42 @@ class ExtractionPipeline:
         dup_count = decoded_ok - unique_count
         dup_pct = round(dup_count / decoded_ok * 100, 1) if decoded_ok else 0.0
 
+        # Stage 2 tally: classification tags over extracted records.
+        classified_counts: Dict[str, int] = {}
+        for r in self.records:
+            for tag in (r.get("classification") or {}).get("tags", []):
+                classified_counts[tag] = classified_counts.get(tag, 0) + 1
+        # Stage 3 tally: exclusions by the tag that triggered them.
+        filtered_by_tag: Dict[str, int] = {}
+        for entry in self.filtered:
+            for tag in entry.get("excluded_by", []):
+                filtered_by_tag[tag] = filtered_by_tag.get(tag, 0) + 1
+
         self.summary = {
             "title_id":           self.title_id,
             "product_code":       self.product_code,
             "container_chain":    self.chain,
             "rom_file":           os.path.basename(self.rom_path) if self.rom_path else "",
             "files_scanned":      files_scanned,
+            # textures_decoded_ok is the historical name for the
+            # extracted count; textures_extracted is its explicit
+            # stage name. Both are written; they are the same number.
             "textures_decoded_ok": decoded_ok,
+            "textures_extracted": decoded_ok,
             "textures_unique":    unique_count,
             "textures_duplicate": dup_count,
             "duplicate_pct":      dup_pct,
+            # Stage 1 only: structural validation failures.
             "textures_failed":    decoded_fail,
+            # Stage 3: optional filter exclusions (0 by default).
+            "textures_filtered":  filtered_count,
+            "filtered_by_tag":    filtered_by_tag,
+            # Stage 2: descriptive classification tag counts.
+            "classified_counts":  classified_counts,
+            # Stage 5: quality diagnostics. suspicious_outputs is the
+            # historical name; quality_diagnostics is the stage name.
             "suspicious_outputs": suspicious_count,
+            "quality_diagnostics": suspicious_count,
             "elapsed_seconds":    round(elapsed, 1),
             "output_dir":         self.options.output_dir,
             "dedup_active":       self.options.dedup,
@@ -274,6 +323,7 @@ class ExtractionPipeline:
         files_scanned = 0
         decoded_ok = 0
         decoded_fail = 0
+        filtered_count = 0
         suspicious_count = 0
 
         for file_idx, (file_path, file_offset, file_size) in enumerate(files):
@@ -335,15 +385,17 @@ class ExtractionPipeline:
                 ))
 
             for tex in textures:
-                ok, was_suspicious = self._handle_texture(
+                outcome, was_suspicious = self._handle_texture(
                     tex, dedup, png_pool, png_futures, self._tex_counter,
                     file_offset, src.chain, src.source_content,
                 )
                 self._tex_counter += 1
-                if ok:
+                if outcome == "extracted":
                     decoded_ok += 1
                     if was_suspicious:
                         suspicious_count += 1
+                elif outcome == "filtered":
+                    filtered_count += 1
                 else:
                     decoded_fail += 1
 
@@ -351,6 +403,7 @@ class ExtractionPipeline:
             "files_scanned": files_scanned,
             "decoded_ok": decoded_ok,
             "decoded_fail": decoded_fail,
+            "filtered": filtered_count,
             "suspicious": suspicious_count,
         }
 
@@ -367,8 +420,11 @@ class ExtractionPipeline:
         source_offset: int,
         chain: str = "",
         source_content: str = "",
-    ) -> tuple[bool, bool]:
-        """Process one Texture. Returns (ok, was_suspicious)."""
+    ) -> tuple[str, bool]:
+        """Process one Texture. Returns (outcome, was_suspicious) where
+        outcome is "extracted", "filtered", or "failed". Only stage 1
+        structural problems are "failed"; stage 3 optional filter
+        exclusions are "filtered" and are counted separately."""
         from tex_forge.textures.formats import name as fmt_name
         from tex_forge.textures.azahar_hash import legacy_azahar_hash_hex
 
@@ -376,10 +432,12 @@ class ExtractionPipeline:
         notes_str = "; ".join(tex.notes)
         rom_basename = os.path.basename(self.rom_path) if self.rom_path else ""
 
-        def _record_failure(reason: str, **extra: object) -> tuple[bool, bool]:
-            """Count stays with the caller (it increments on False). The record
-            is what failures.json writes. Every False return from this method
-            must go through here."""
+        def _record_failure(reason: str, **extra: object) -> tuple[str, bool]:
+            """Stage 1 structural failure. Count stays with the caller
+            (it increments on the "failed" outcome). The record is what
+            failures.json writes. Every "failed" return from this
+            method must go through here, and nothing that decoded
+            successfully may go through here."""
             rec = {
                 "id": tex_id,
                 "source_file_path": tex.source_file,
@@ -389,7 +447,7 @@ class ExtractionPipeline:
             }
             rec.update(extra)
             self.failures.append(rec)
-            return False, False
+            return "failed", False
 
         if not tex.data or tex.width < 1 or tex.height < 1:
             return _record_failure("no pixel data or invalid dims")
@@ -424,7 +482,7 @@ class ExtractionPipeline:
                 azahar_hash_cityhash64=azahar_h,
                 source_content=source_content,
             ))
-            return True, False
+            return "extracted", False
 
         # Pre-decode dedup
         hit = dedup.check_raw(tex.data) if dedup.enabled else None
@@ -450,7 +508,7 @@ class ExtractionPipeline:
                 duplicate_of=hit.first_tex_id,
                 source_content=source_content,
             ))
-            return True, False
+            return "extracted", False
 
         # Decode
         try:
@@ -475,28 +533,35 @@ class ExtractionPipeline:
                 tex.width = tex.crop_width
                 tex.height = tex.crop_height
 
-        # BCH heuristic filter -- reject solid-color decodes
-        if tex.parser_used == "bch":
-            flat = rgba.reshape(-1, 4)
-            sample_u32 = np.ascontiguousarray(flat[:min(2000, len(flat))]).view(np.uint32).ravel()
-            if sample_u32.min() == sample_u32.max():
-                logger.debug("BCH filter: skip %dx%d solid color", tex.width, tex.height)
-                return _record_failure(
-                    "BCH filter: solid color",
-                    detected_format=fmt_name(tex.format),
-                    width=tex.width,
-                    height=tex.height,
-                )
-            # Thin-strip + few-colors check
-            aspect = max(tex.width, tex.height) / max(min(tex.width, tex.height), 1)
-            if aspect > 8 and len(np.unique(sample_u32)) <= 3:
-                logger.debug("BCH filter: skip %dx%d thin strip", tex.width, tex.height)
-                return _record_failure(
-                    "BCH filter: thin strip",
-                    detected_format=fmt_name(tex.format),
-                    width=tex.width,
-                    height=tex.height,
-                )
+        # Stage 2: classification. Descriptive and exact (full frame,
+        # no sampling; see classify.py). This replaces the old BCH
+        # heuristic filter, which recorded solid color and thin strip
+        # decodes as extraction failures. Those are legitimate textures:
+        # classification tags them, it does not reject them. The tags
+        # apply to every parser, not only BCH, because the stage is
+        # about the decoded texture, not its container.
+        classification = classify_texture(rgba, tex.width, tex.height)
+
+        # Stage 3: optional filtering, off by default. Only a tag the
+        # caller explicitly named in ExtractOptions.exclude_tags can
+        # exclude a texture, and the exclusion is recorded in
+        # filtered.json under its own count, never as a failure.
+        excluded_by = [t for t in classification.tags
+                       if t in self.options.exclude_tags]
+        if excluded_by:
+            logger.debug("filter: exclude %s %dx%d tags %s",
+                         tex_id, tex.width, tex.height, excluded_by)
+            self.filtered.append({
+                "id": tex_id,
+                "source_file_path": tex.source_file,
+                "parser_used": tex.parser_used,
+                "detected_format": fmt_name(tex.format),
+                "width": tex.width,
+                "height": tex.height,
+                "tags": list(classification.tags),
+                "excluded_by": excluded_by,
+            })
+            return "filtered", False
 
         # Content dedup
         content_hash, prev_id = dedup.check_content(rgba)
@@ -559,8 +624,9 @@ class ExtractionPipeline:
             duplicate_of=prev_id or "",
             source_content=source_content,
             raw_dump_path=raw_rel,
+            classification=classification.as_dict(),
         ))
-        return True, was_suspicious
+        return "extracted", was_suspicious
 
     # ── output dir / filename composition ─────────────────────────────────
 
@@ -632,6 +698,7 @@ class ExtractionPipeline:
             container_chain=self.chain,
         )
         write_failures(self.options.output_dir, self.failures)
+        write_filtered(self.options.output_dir, self.filtered)
         write_summary(self.options.output_dir, self.summary)
 
         if (self.options.write_quality_report and self.records

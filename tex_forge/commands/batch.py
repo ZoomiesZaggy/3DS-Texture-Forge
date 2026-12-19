@@ -23,6 +23,7 @@ import time
 from typing import Iterable, List, Tuple
 
 from tex_forge.commands._common import setup
+from tex_forge.commands.extract import _exclude_tags
 from tex_forge.core.exceptions import EncryptedROMError, ROMParseError
 from tex_forge.pipeline.extractor import (
     ContentSource,
@@ -60,6 +61,11 @@ def add_subparser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--no-quality-report", action="store_true")
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--quiet",   action="store_true")
+    # Optional filtering (stage 3), same semantics as extract: off by
+    # default, exclusions counted as filtered, never as failed.
+    p.add_argument("--exclude-solid", action="store_true")
+    p.add_argument("--exclude-thin-strip", action="store_true")
+    p.add_argument("--exclude-low-color", action="store_true")
     p.set_defaults(_handler=_run)
 
 
@@ -112,6 +118,7 @@ def _extract_one(rom_path: str, out_dir: str, args: argparse.Namespace,
         quiet=args.quiet,
         write_contact_sheet=not args.no_contact_sheet,
         write_quality_report=not args.no_quality_report,
+        exclude_tags=_exclude_tags(args),
     )
     pipe = ExtractionPipeline(
         romfs_data=romfs0,

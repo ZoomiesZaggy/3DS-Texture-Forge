@@ -29,7 +29,28 @@ def add_subparser(sub: argparse._SubParsersAction) -> None:
                    help="Skip quality_report.{json,txt} generation")
     p.add_argument("--verbose",      action="store_true")
     p.add_argument("--quiet",        action="store_true")
+    # Optional filtering (stage 3). Off by default: complete extraction
+    # is the default and solid color or thin strip textures extract
+    # like any other. These flags only exclude textures carrying the
+    # named classification tag, counted as filtered, never as failed.
+    p.add_argument("--exclude-solid", action="store_true",
+                   help="Exclude textures classified solid_color (default: extract them)")
+    p.add_argument("--exclude-thin-strip", action="store_true",
+                   help="Exclude textures classified thin_strip (default: extract them)")
+    p.add_argument("--exclude-low-color", action="store_true",
+                   help="Exclude textures classified low_color, 3 or fewer exact colors (default: extract them)")
     p.set_defaults(_handler=_run)
+
+
+def _exclude_tags(args: argparse.Namespace) -> tuple:
+    tags = []
+    if getattr(args, "exclude_solid", False):
+        tags.append("solid_color")
+    if getattr(args, "exclude_thin_strip", False):
+        tags.append("thin_strip")
+    if getattr(args, "exclude_low_color", False):
+        tags.append("low_color")
+    return tuple(tags)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -55,6 +76,7 @@ def _run(args: argparse.Namespace) -> int:
         quiet=args.quiet,
         write_contact_sheet=not args.no_contact_sheet,
         write_quality_report=not args.no_quality_report,
+        exclude_tags=_exclude_tags(args),
     )
 
     extra_contents = [
@@ -111,6 +133,8 @@ def _run(args: argparse.Namespace) -> int:
     print(f"  Suspicious outputs:  {summary['suspicious_outputs']}")
     if "quality_score" in summary:
         print(f"  Quality score:       {summary['quality_score'] * 100:.1f}%")
+    if summary.get("textures_filtered"):
+        print(f"  Textures filtered:   {summary['textures_filtered']} (optional filter, see filtered.json)")
     print(f"  Textures failed:     {summary['textures_failed']}")
     if summary.get("contents"):
         for c in summary["contents"]:
