@@ -13,6 +13,10 @@
 
 from PyInstaller.utils.hooks import collect_submodules, collect_data_files
 
+# Bundles the font plus the original app icon and UI glyphs under
+# tex_forge/gui/assets/icons (app.ico, app-*.png, app.svg, folder/rom/gear/
+# chevron/check). _asset() resolves them from this tree at runtime, including
+# inside the frozen exe via sys._MEIPASS.
 datas = [("tex_forge/gui/assets", "tex_forge/gui/assets")]
 # Pillow / numpy / xxhash data files come from their own PyInstaller hooks.
 
@@ -60,6 +64,7 @@ exe = EXE(
     a.datas,
     [],
     name="3DS-Texture-Forge",
+    icon="tex_forge/gui/assets/icons/app.ico",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
