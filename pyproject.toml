@@ -24,7 +24,9 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = ["PySide6>=6.6"]
-build = ["pyinstaller>=6.0"]
+# forge.spec builds the windowed GUI, so the build extra must also
+# install PySide6; with only PyInstaller a clean checkout cannot build.
+build = ["pyinstaller>=6.0", "PySide6>=6.6"]
 dev = ["pytest>=7.0"]
 
 [project.scripts]

@@ -4,5 +4,5 @@ xxhash>=3.0
 
 # Optional groups live in pyproject.toml, not as pip environment markers:
 #   pip install -e ".[gui]"    PySide6
-#   pip install -e ".[build]"  PyInstaller
+#   pip install -e ".[build]"  PyInstaller + PySide6 (forge.spec builds the GUI)
 #   pip install -e ".[dev]"    pytest
