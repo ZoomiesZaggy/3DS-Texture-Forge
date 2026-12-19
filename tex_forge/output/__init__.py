@@ -14,7 +14,7 @@ Public surface:
 
 from tex_forge.output.png_writer import save_png            # noqa: F401
 from tex_forge.output.manifest import (                     # noqa: F401
-    write_manifest, write_failures, write_summary,
+    write_manifest, write_failures, write_filtered, write_summary,
     write_unknowns, make_record,
 )
 from tex_forge.output.contact_sheet import generate_contact_sheet  # noqa: F401
@@ -26,7 +26,7 @@ from tex_forge.output.reports import write_quality_report   # noqa: F401
 
 __all__ = [
     "save_png",
-    "write_manifest", "write_failures", "write_summary", "write_unknowns",
+    "write_manifest", "write_failures", "write_filtered", "write_summary", "write_unknowns",
     "make_record",
     "generate_contact_sheet",
     "build_pack",

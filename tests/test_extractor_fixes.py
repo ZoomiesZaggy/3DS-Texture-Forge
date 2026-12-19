@@ -230,10 +230,16 @@ def test_decode_failure_is_written_to_failures_json(patched):
         assert rec["reason"] == rec["error"]
 
 
-def test_bch_solid_reject_is_written_and_still_counted(patched):
-    """BCH solid-color rejects used to increment textures_failed and then
-    vanish, leaving failures.json empty. The count stays a failure; the
-    record is now written."""
+def test_bch_solid_texture_is_extracted_and_tagged_not_failed(patched):
+    """Revised intent (extraction filtering ADR, 2026-12-18).
+
+    This test previously asserted that a BCH solid color reject counts
+    as a failure and is written to failures.json. That coupling is
+    exactly what the reevaluation removed: complete extraction is the
+    default, solid color is a classification tag, and failures are
+    structural only. The fixture (an 8x8 solid BCH texture) is
+    unchanged; the assertions now check extraction plus tagging.
+    """
     solid = bytes([0xFF, 0x10, 0x20, 0x30]) * 64
 
     def one(file_data, file_path, title_id="", scan_all=False):
@@ -249,14 +255,15 @@ def test_bch_solid_reject_is_written_and_still_counted(patched):
         pipe, summary = _run(
             td, write_contact_sheet=False, write_quality_report=False,
         )
-        assert summary["textures_decoded_ok"] == 0
-        assert summary["textures_failed"] == 1
-        assert len(pipe.failures) == 1
+        assert summary["textures_decoded_ok"] == 1
+        assert summary["textures_failed"] == 0
+        assert summary["textures_filtered"] == 0
+        assert pipe.failures == []
+        assert len(pipe.records) == 1
+        rec = pipe.records[0]
+        assert "solid_color" in rec["classification"]["tags"]
         with open(os.path.join(td, "failures.json")) as f:
-            rec = json.load(f)["failures"][0]
-        assert rec["source_file_path"] == "ui/menu.bch"
-        assert rec["parser_used"] == "bch"
-        assert rec["error"] == "BCH filter: solid color"
+            assert json.load(f)["count"] == 0
 
 
 def test_filter_tail_peek_catches_bflim_footer():
