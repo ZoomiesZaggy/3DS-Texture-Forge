@@ -526,12 +526,21 @@ class ExtractionPipeline:
                 height=tex.height,
             )
 
-        # Apply BFLIM-style crop
+        # Apply BFLIM-style crop to the decoded pixels only. Storage
+        # dimensions stay authoritative on tex.width / tex.height: the
+        # Azahar hash above was computed on the storage surface, so the
+        # manifest record, the PNG and dump-raw names, filtered.json,
+        # build-pack Azahar names and import-dump matching must all
+        # carry the storage dimensions to agree with the hash input.
+        # The visible (logical) size lives only in tex.crop_width /
+        # tex.crop_height. Overwriting tex.width / tex.height here was
+        # defect D8 (GBUILD-001 F001-F003): every downstream consumer
+        # then recorded cropped dimensions that disagreed with the
+        # hash, and with the list_only / raw-dedup records of the same
+        # texture, which never pass through this crop.
         if tex.crop_width and tex.crop_height:
             if tex.crop_width < tex.width or tex.crop_height < tex.height:
                 rgba = rgba[:tex.crop_height, :tex.crop_width]
-                tex.width = tex.crop_width
-                tex.height = tex.crop_height
 
         # Stage 2: classification. Descriptive and exact (full frame,
         # no sampling; see classify.py). This replaces the old BCH
@@ -540,7 +549,10 @@ class ExtractionPipeline:
         # classification tags them, it does not reject them. The tags
         # apply to every parser, not only BCH, because the stage is
         # about the decoded texture, not its container.
-        classification = classify_texture(rgba, tex.width, tex.height)
+        # Classification describes the decoded frame itself, so it
+        # takes the frame's own (post-crop) shape, not the storage
+        # dimensions carried on tex for naming and records.
+        classification = classify_texture(rgba, rgba.shape[1], rgba.shape[0])
 
         # Stage 3: optional filtering, off by default. Only a tag the
         # caller explicitly named in ExtractOptions.exclude_tags can
