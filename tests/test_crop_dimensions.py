@@ -57,29 +57,34 @@ def _cropped_texture() -> Texture:
 
 class _FakeRomFS:
     blob = b""
+    filename = "ui/icon.bflim"
 
     def __init__(self, data):
         pass
 
     def list_files(self):
-        return [("ui/icon.bflim", 0x100, len(_FakeRomFS.blob))]
+        return [(_FakeRomFS.filename, 0x100, len(_FakeRomFS.blob))]
 
     def read_file_by_index(self, idx):
         return None, _FakeRomFS.blob
 
 
 def _run_pipeline_with(monkeypatch, out_dir, textures=None, blob=None,
-                       real_scan=False, **opts):
+                       real_scan=False, filename="ui/icon.bflim", **opts):
     """Run the pipeline over a one-file fake RomFS and return the pipe.
 
     By default extract_textures is stubbed to yield `textures` (one
     cropped texture when omitted). With real_scan=True the stub is
     left out and the real scanner dispatches on the file bytes, which
     is how the parsed-footer fixtures below exercise parse_bflim.
+    `filename` is the RomFS path the blob is listed under, so the
+    BCLIM pipeline fixture can flow a real .bclim name through the
+    filter, scanner, and parser.
     """
     if blob is None:
         blob = _storage_bytes()
     _FakeRomFS.blob = blob
+    _FakeRomFS.filename = filename
     monkeypatch.setattr(extractor, "RomFSParser", _FakeRomFS)
     monkeypatch.setattr(extractor, "smash_virtual_entries", lambda f, d: {})
     monkeypatch.setattr(extractor, "build_texturebin_index", lambda f: {})
@@ -372,12 +377,18 @@ def test_pipeline_record_from_parsed_bflim_footer(monkeypatch):
 
 
 def test_pipeline_record_from_parsed_bclim_footer(monkeypatch):
+    # The blob flows through the pipeline under a real .bclim source
+    # filename (not CLIM magic wearing a .bflim name), so the filter,
+    # scanner, and parser all see the .bclim path.
     blob = _footer_file(b"CLIM")
     with tempfile.TemporaryDirectory() as td:
         pipe = _run_pipeline_with(monkeypatch, td, blob=blob,
-                                  real_scan=True, **_quiet_opts())
+                                  real_scan=True,
+                                  filename="ui/icon.bclim",
+                                  **_quiet_opts())
     assert len(pipe.records) == 1
     rec = pipe.records[0]
+    assert rec["source_file_path"].endswith(".bclim")
     assert (rec["width"], rec["height"]) == (STORAGE_W, STORAGE_H)
     assert rec["crop_width"] == CROP_W
     assert rec["crop_height"] == CROP_H
@@ -451,3 +462,94 @@ def test_import_dump_excludes_legacy_crop_record(monkeypatch, capsys):
         with open(os.path.join(proj, "manifest.json")) as f:
             manifest = json.load(f)
         assert "dump_hash" not in manifest["textures"][0]
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Follow-up amendment (founder-directed after independent inspection):
+# stale filenames on rebuild into an existing pack folder, mapped-mode
+# dump_hash reuse from legacy records.
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def test_rebuild_reports_stale_prefix_filename_and_deletes_nothing():
+    with tempfile.TemporaryDirectory() as td:
+        png_abs = os.path.join(td, "textures", "icon.png")
+        _write_png(png_abs)
+        # First build, standing in for a pre-correction build: the
+        # record still ships, under its crop-dimension Azahar name.
+        prefix_rec = {
+            "id": "tex_0000",
+            "source_file_path": "ui/icon.bflim",
+            "parser_used": "bflim",
+            "detected_format": "RGBA8",
+            "width": CROP_W,
+            "height": CROP_H,
+            "dimensions_basis": "storage",
+            "decoded_png_path": "textures/icon.png",
+            "azahar_hash_cityhash64": "0123456789abcdef",
+        }
+        pack_dir, meta1 = build_pack(td, TITLE_ID, [prefix_rec],
+                                     mode="azahar")
+        stale_name = azahar_filename(
+            CROP_W, CROP_H, 0x0123456789ABCDEF, "RGBA8")
+        stale_path = os.path.join(pack_dir, stale_name)
+        assert os.path.isfile(stale_path)
+        assert meta1["stale_file_count"] == 0
+        assert meta1["stale_files"] == []
+
+        # Second build into the SAME directory, the record now in its
+        # true legacy shape (no basis marker): it is excluded, so the
+        # crop-dimension file from the first build is a stale leftover.
+        # It must be reported by name and must still be on disk --
+        # build_pack never silently deletes user files.
+        legacy = dict(prefix_rec)
+        del legacy["dimensions_basis"]
+        pack_dir2, meta2 = build_pack(td, TITLE_ID, [legacy],
+                                      mode="azahar")
+        assert pack_dir2 == pack_dir
+        assert meta2["legacy_dimensions_count"] == 1
+        assert meta2["texture_count"] == 0
+        assert meta2["stale_files"] == [stale_name]
+        assert meta2["stale_file_count"] == 1
+        assert stale_name in meta2["warning"]
+        assert os.path.isfile(stale_path)
+
+
+def test_mapped_pack_does_not_reuse_legacy_dump_hash():
+    with tempfile.TemporaryDirectory() as td:
+        png_abs = os.path.join(td, "textures", "icon.png")
+        _write_png(png_abs)
+        legacy = _legacy_record(png_abs, "textures/icon.png")
+        # A dump_hash stamped before the correction (when import-dump
+        # still matched on unverified dimensions) rides on the record.
+        legacy["dump_hash"] = "abcdef0123456789"
+        pack_dir, meta = build_pack(td, TITLE_ID, [legacy], mode="mapped")
+        # The association must not be silently reused: the record is
+        # excluded, no <dump_hash>.png is shipped, no mapping recorded.
+        assert meta["legacy_dimensions_count"] == 1
+        assert meta["texture_count"] == 0
+        assert meta["mapped_count"] == 0
+        assert "abcdef0123456789" not in meta["mappings"]
+        assert not os.path.isfile(
+            os.path.join(pack_dir, "abcdef0123456789.png"))
+        assert "WARNING" in meta["warning"]
+        assert "Re-extract" in meta["warning"]
+
+
+def test_mapped_pack_still_ships_verified_record_with_dump_hash():
+    # Positive control: the mapped-mode legacy exclusion must not
+    # block a corrected record whose dimensions are verified.
+    with tempfile.TemporaryDirectory() as td:
+        png_abs = os.path.join(td, "textures", "icon.png")
+        _write_png(png_abs)
+        rec = _legacy_record(png_abs, "textures/icon.png")
+        rec["width"], rec["height"] = STORAGE_W, STORAGE_H
+        rec["crop_width"], rec["crop_height"] = CROP_W, CROP_H
+        rec["dimensions_basis"] = "storage"
+        rec["dump_hash"] = "abcdef0123456789"
+        pack_dir, meta = build_pack(td, TITLE_ID, [rec], mode="mapped")
+        assert meta["legacy_dimensions_count"] == 0
+        assert meta["mapped_count"] == 1
+        assert "abcdef0123456789" in meta["mappings"]
+        assert os.path.isfile(
+            os.path.join(pack_dir, "abcdef0123456789.png"))
