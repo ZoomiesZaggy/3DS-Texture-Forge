@@ -4,8 +4,8 @@
 # Output: dist/3DS-Texture-Forge.exe (onefile, windowed)
 #
 # Notes:
-#  - Bundles the rounded font under tex_forge/gui/assets so _asset() finds it at
-#    runtime (it checks both the module dir and sys._MEIPASS).
+#  - Bundles fonts under tex_forge/gui/assets (Nunito body, Oswald display,
+#    both OFL) so _asset() finds them at runtime (module dir and sys._MEIPASS).
 #  - collect_submodules('tex_forge') pulls in every texture/archive/compression
 #    plugin, even any imported lazily, so format coverage matches a source run.
 #  - Excludes large Qt modules the UI never uses (WebEngine / QML / Multimedia)

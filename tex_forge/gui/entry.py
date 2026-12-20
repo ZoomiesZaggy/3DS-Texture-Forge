@@ -1,7 +1,8 @@
 """GUI entry point: `python -m tex_forge.gui.entry`.
 
-Launches the 3DS HOME Menu UI (home_menu.HomeMenuWindow). The vendored v1 UI
-(_gui_app_v1.py) is kept in the tree for reference but is no longer the default.
+Launches the Forge console (`forge_window.ForgeWindow`). The HOME Menu
+window remains in `home_menu.py`. The vendored v1 UI (`_gui_app_v1.py`)
+stays in the tree as a reference.
 """
 
 from __future__ import annotations
@@ -18,8 +19,8 @@ def main() -> int:
               file=sys.stderr)
         return 1
 
-    from tex_forge.gui.home_menu import main as run_home_menu
-    return run_home_menu()
+    from tex_forge.gui.forge_window import main as run_forge
+    return run_forge()
 
 
 if __name__ == "__main__":
