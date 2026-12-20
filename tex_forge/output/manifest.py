@@ -9,6 +9,18 @@ The manifest is consumed by:
 Schema version 2 (matches v1's output.py):
     schema_version: 2
     title_id, game_title, rom_file, texture_count, textures: [TextureRecord]
+
+Dimension semantics (D8 correction):
+    width / height are always the STORAGE dimensions: the power-of-2
+    surface the texture is uploaded from, and the surface the Azahar
+    lookup hash is computed over. When a BFLIM/BCLIM texture's visible
+    image is a smaller region inside that surface, crop_width /
+    crop_height carry the visible (display) size and the written PNG
+    contains exactly that visible region. Records written by the
+    corrected extractor carry dimensions_basis="storage". Records from
+    a cropping parser (BFLIM/BCLIM) WITHOUT that marker predate the
+    correction: their width / height may be crop dimensions and must
+    not be trusted as storage dimensions (see is_legacy_crop_record).
 """
 
 from __future__ import annotations
@@ -20,6 +32,56 @@ import os
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+
+# Value stamped into dimensions_basis by the corrected extractor. Its
+# presence is the only proof that a record's width / height are
+# verified storage dimensions; see is_legacy_crop_record.
+DIMENSIONS_BASIS_STORAGE = "storage"
+
+# Parser families whose records can carry a visible-region crop. Only
+# these can have been written with crop dimensions in width / height
+# by pre-correction code, so only these need the legacy check.
+_CROP_PARSER_NAMES = frozenset({"bflim", "bclim"})
+_CROP_SOURCE_SUFFIXES = (".bflim", ".bclim")
+
+
+def cropped_display_size(rec: Dict[str, Any]) -> Optional[tuple]:
+    """(crop_width, crop_height) when the record's PNG shows a visible
+    region smaller than the storage surface, else None. Presentation
+    code uses this so storage and display dimensions are only
+    distinguished when a real distinction exists."""
+    cw = rec.get("crop_width") or 0
+    ch = rec.get("crop_height") or 0
+    if cw and ch and (cw != rec.get("width") or ch != rec.get("height")):
+        return (cw, ch)
+    return None
+
+
+def dimensions_verified_storage(rec: Dict[str, Any]) -> bool:
+    """True when the record carries the basis marker proving its
+    width / height are storage dimensions."""
+    return rec.get("dimensions_basis") == DIMENSIONS_BASIS_STORAGE
+
+
+def is_legacy_crop_record(rec: Dict[str, Any]) -> bool:
+    """True for a BFLIM/BCLIM record written before the D8 correction.
+
+    Such records have no dimensions_basis marker and their width /
+    height may be the visible crop size rather than the storage size,
+    so Azahar-facing consumers must not silently use those dimensions
+    as verified storage dimensions. Detection is read-only: legacy
+    manifests are never rewritten by this check. Records from parsers
+    that never crop are unaffected (their dimensions were never
+    ambiguous), and corrected records carry the marker.
+    """
+    if dimensions_verified_storage(rec):
+        return False
+    parser = (rec.get("parser_used") or "").strip().lower()
+    if parser in _CROP_PARSER_NAMES:
+        return True
+    source = (rec.get("source_file_path") or "").lower()
+    return source.endswith(_CROP_SOURCE_SUFFIXES)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -36,6 +98,9 @@ def make_record(
     detected_format: str = "",
     width: int = 0,
     height: int = 0,
+    crop_width: int = 0,
+    crop_height: int = 0,
+    dimensions_basis: str = "",
     mip_count: int = 1,
     raw_data_size: int = 0,
     decoded_png_path: str = "",
@@ -73,6 +138,16 @@ def make_record(
         "sha1_source_blob": sha1_source_blob,
         "failed_reason": failed_reason,
     }
+    if crop_width and crop_height:
+        # Visible (display) region inside the storage surface. Only
+        # present when the parser reported a crop; width / height
+        # above stay the storage dimensions regardless.
+        rec["crop_width"] = crop_width
+        rec["crop_height"] = crop_height
+    if dimensions_basis:
+        # Proof that width / height are verified storage dimensions.
+        # Absent on pre-correction records; see is_legacy_crop_record.
+        rec["dimensions_basis"] = dimensions_basis
     if content_hash:
         rec["content_hash"] = content_hash
     if raw_data_hash_xxh64:

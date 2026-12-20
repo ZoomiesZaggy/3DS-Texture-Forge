@@ -58,7 +58,11 @@ from tex_forge.output import (
     write_quality_report,
     write_summary,
 )
-from tex_forge.output.manifest import sha1_bytes, sha1_rgba
+from tex_forge.output.manifest import (
+    DIMENSIONS_BASIS_STORAGE,
+    sha1_bytes,
+    sha1_rgba,
+)
 from tex_forge.pipeline.adapters import (
     build_texturebin_index,
     decompress_smash_resource,
@@ -471,6 +475,8 @@ class ExtractionPipeline:
                 source_offset=source_offset,
                 detected_format=fmt_name(tex.format),
                 width=tex.width, height=tex.height,
+                crop_width=tex.crop_width, crop_height=tex.crop_height,
+                dimensions_basis=DIMENSIONS_BASIS_STORAGE,
                 mip_count=tex.mip_count,
                 raw_data_size=len(tex.data),
                 decoded_png_path="",
@@ -495,6 +501,8 @@ class ExtractionPipeline:
                 source_offset=source_offset,
                 detected_format=fmt_name(tex.format),
                 width=tex.width, height=tex.height,
+                crop_width=tex.crop_width, crop_height=tex.crop_height,
+                dimensions_basis=DIMENSIONS_BASIS_STORAGE,
                 mip_count=tex.mip_count,
                 raw_data_size=len(tex.data),
                 decoded_png_path="",
@@ -537,7 +545,9 @@ class ExtractionPipeline:
         # defect D8 (GBUILD-001 F001-F003): every downstream consumer
         # then recorded cropped dimensions that disagreed with the
         # hash, and with the list_only / raw-dedup records of the same
-        # texture, which never pass through this crop.
+        # texture, which never pass through this crop. The record
+        # persists both sizes plus dimensions_basis="storage" so the
+        # distinction survives in the manifest (GBUILD-003 G3-F010).
         if tex.crop_width and tex.crop_height:
             if tex.crop_width < tex.width or tex.crop_height < tex.height:
                 rgba = rgba[:tex.crop_height, :tex.crop_width]
@@ -563,16 +573,21 @@ class ExtractionPipeline:
         if excluded_by:
             logger.debug("filter: exclude %s %dx%d tags %s",
                          tex_id, tex.width, tex.height, excluded_by)
-            self.filtered.append({
+            filtered_rec = {
                 "id": tex_id,
                 "source_file_path": tex.source_file,
                 "parser_used": tex.parser_used,
                 "detected_format": fmt_name(tex.format),
                 "width": tex.width,
                 "height": tex.height,
+                "dimensions_basis": DIMENSIONS_BASIS_STORAGE,
                 "tags": list(classification.tags),
                 "excluded_by": excluded_by,
-            })
+            }
+            if tex.crop_width and tex.crop_height:
+                filtered_rec["crop_width"] = tex.crop_width
+                filtered_rec["crop_height"] = tex.crop_height
+            self.filtered.append(filtered_rec)
             return "filtered", False
 
         # Content dedup
@@ -621,6 +636,8 @@ class ExtractionPipeline:
             source_offset=source_offset,
             detected_format=fmt_name(tex.format),
             width=tex.width, height=tex.height,
+            crop_width=tex.crop_width, crop_height=tex.crop_height,
+            dimensions_basis=DIMENSIONS_BASIS_STORAGE,
             mip_count=tex.mip_count,
             raw_data_size=len(tex.data),
             decoded_png_path=rel_png,
