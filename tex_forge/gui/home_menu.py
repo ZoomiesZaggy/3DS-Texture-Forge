@@ -50,6 +50,7 @@ from tex_forge.gui.backend import (
 )
 from tex_forge.gui.config import load_config, save_config
 from tex_forge.metadata.games import get_game_name
+from tex_forge.output.manifest import cropped_display_size
 
 
 def rgba_to_pixmap(arr) -> Optional[QPixmap]:
@@ -701,12 +702,22 @@ class Stage(QWidget):
         azhash = rec.get("azahar_hash_cityhash64", "")
         decoded = summary.get("textures_decoded_ok", 0)
         unique = summary.get("textures_unique", decoded)
+        # width / height are storage dimensions. When the preview shows
+        # a cropped visible region inside that surface, name both sizes
+        # instead of letting the storage size pose as the image size.
+        display = cropped_display_size(rec)
+        if display:
+            dimensions = (
+                f"{w} x {h} storage; {display[0]} x {display[1]} displayed"
+            )
+        else:
+            dimensions = f"{w} x {h}" if w and h else "?"
         # PICA200 textures are always Morton (Z-order) tiled in the ROM; the
         # decoder de-tiles them. There is no per-texture swizzle flag because
         # it is universal (see core/types.Texture).
         rows = [
             ("Sample", os.path.basename(png_path) if png_path else "(none)"),
-            ("Dimensions", f"{w} x {h}" if w and h else "?"),
+            ("Dimensions", dimensions),
             ("Pica200 format", str(fmt)),
             ("Swizzle", "Morton (Z-order), de-tiled"),
             ("Azahar hash", azhash if azhash

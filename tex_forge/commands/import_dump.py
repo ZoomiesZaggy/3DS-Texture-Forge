@@ -22,6 +22,7 @@ import os
 from typing import Any, Dict
 
 from tex_forge.commands._common import setup
+from tex_forge.output.manifest import is_legacy_crop_record
 
 
 def add_subparser(sub: argparse._SubParsersAction) -> None:
@@ -48,6 +49,30 @@ def _run(args: argparse.Namespace) -> int:
         manifest = json.load(f)
     textures = manifest.get("textures", [])
 
+    # Legacy safety (D8): BFLIM/BCLIM records written before the
+    # dimension correction have no dimensions_basis marker and their
+    # width / height may be crop dimensions, while dump filenames carry
+    # storage dimensions. Matching against such records could stamp a
+    # runtime hash onto the wrong texture, so they are excluded from
+    # matching and called out loudly. The records themselves are not
+    # modified; re-extraction with the current Forge is the repair.
+    legacy = [t for t in textures if is_legacy_crop_record(t)]
+    legacy_ids = [t.get("id", "<no-id>") for t in legacy]
+    matchable = [t for t in textures if not is_legacy_crop_record(t)]
+    if legacy:
+        print()
+        print(
+            f"WARNING: {len(legacy)} manifest record(s) predate the D8 "
+            "dimension correction and carry unverified (possibly "
+            "cropped) dimensions: " + ", ".join(legacy_ids)
+        )
+        print(
+            "They are EXCLUDED from dump matching. Re-extract the ROM "
+            "with the current Forge to repair them, then re-run "
+            "import-dump."
+        )
+        print()
+
     dumps: list[Dict[str, Any]] = []
     for fname in os.listdir(args.dump_folder):
         if not fname.lower().endswith(".png"):
@@ -67,7 +92,7 @@ def _run(args: argparse.Namespace) -> int:
         dump_fmt = d.get("format", "")
 
         best = None
-        for tex in textures:
+        for tex in matchable:
             tw = tex.get("width", 0)
             th = tex.get("height", 0)
             if tw == dump_w and th == dump_h:
@@ -92,6 +117,8 @@ def _run(args: argparse.Namespace) -> int:
         "matched_to_manifest": matched,
         "unmatched": len(unmatched),
         "unmatched_files": [d.get("filename", "") for d in unmatched],
+        "legacy_dimension_records": len(legacy),
+        "legacy_dimension_ids": legacy_ids,
     }
     report_path = os.path.join(args.project_dir, "import_dump_report.json")
     with open(report_path, "w", encoding="utf-8") as f:

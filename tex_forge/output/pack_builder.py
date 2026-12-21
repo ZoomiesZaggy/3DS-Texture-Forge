@@ -17,6 +17,21 @@ Three modes:
 Auto-detection (`mode="auto"`) picks azahar > mapped > staging based
 on what's available in the manifest.
 
+Legacy manifests: BFLIM/BCLIM records written before the D8 dimension
+correction carry no dimensions_basis marker and their width / height
+may be crop dimensions. In azahar and mapped modes such records are
+excluded from the pack (never named, and never shipped under a
+dump_hash association, on the strength of unverified dimensions) and
+reported in pack_meta["legacy_dimensions_count"] plus an unmissable
+pack warning. The manifest itself is never modified; re-extraction
+is the repair.
+
+Rebuilds into an existing pack folder never delete anything: files
+already present that the current build did not generate (for example
+a pre-correction crop-dimension name whose record is now excluded)
+are reported by name in pack_meta["stale_files"] plus a pack warning,
+because Azahar loads whatever the folder contains.
+
 Pack folder structure follows the Azahar/Citra convention:
   load/textures/<title_id>/
     tex1_<W>x<H>_<HASH>_<code>_mip0.png   (azahar mode, drop-in)
@@ -47,6 +62,7 @@ import os
 import shutil
 from typing import Any, Dict, List, Optional, Tuple
 
+from tex_forge.output.manifest import is_legacy_crop_record
 from tex_forge.textures.azahar_hash import (
     azahar_filename,
     is_available as cityhash_available,
@@ -91,6 +107,9 @@ def build_pack(
         "format_unsupported_count": 0,
         "hash_collision_count": 0,
         "missing_upscaled_count": 0,
+        "legacy_dimensions_count": 0,
+        "stale_file_count": 0,
+        "stale_files": [],
         "upscaled_dir": upscaled_dir or "",
         "warning": None,
         "mappings": {},
@@ -105,6 +124,7 @@ def build_pack(
     mapped = 0
     unmapped = 0
     copied = 0
+    legacy_ids: List[str] = []
 
     for tex in manifest_textures:
         png_rel = tex.get("decoded_png_path", "")
@@ -158,6 +178,23 @@ def build_pack(
         mapping_extras: Dict[str, Any] = {}
 
         if mode == "azahar":
+            if is_legacy_crop_record(tex):
+                # Pre-D8-correction BFLIM/BCLIM record: width / height
+                # are unverified and may be crop dimensions, so an
+                # Azahar filename built from them could silently name
+                # the wrong surface. Exclude the record and surface
+                # the problem in pack_meta["warning"] (printed by the
+                # CLI and stored in forge_pack_meta.json). The source
+                # manifest is never modified here; the repair is
+                # re-extraction with the current Forge.
+                pack_meta["legacy_dimensions_count"] += 1
+                legacy_ids.append(tex_id)
+                logger.warning(
+                    "Skipping %s in Azahar pack: record predates the D8 "
+                    "dimension correction and its dimensions are "
+                    "unverified; re-extract to include it.", tex_id,
+                )
+                continue
             if not azahar_hash:
                 # Record exists but has no offline hash. Skip rather than
                 # silently fall through to a different filename scheme.
@@ -180,6 +217,22 @@ def build_pack(
                 "format_code": fmt,
             }
         elif mode == "mapped":
+            if is_legacy_crop_record(tex):
+                # Same exclusion as azahar mode: a dump_hash stamped
+                # onto a pre-correction record was matched against
+                # unverified (possibly crop) dimensions, so the
+                # association itself is unverified. Never silently
+                # ship the texture under it; re-extraction plus a
+                # fresh import-dump is the repair.
+                pack_meta["legacy_dimensions_count"] += 1
+                legacy_ids.append(tex_id)
+                logger.warning(
+                    "Skipping %s in mapped pack: record predates the "
+                    "D8 dimension correction and its dump_hash "
+                    "association rests on unverified dimensions; "
+                    "re-extract to include it.", tex_id,
+                )
+                continue
             if not dump_hash:
                 # No runtime hash for this texture; skip in mapped mode.
                 continue
@@ -235,23 +288,77 @@ def build_pack(
     pack_meta["mapped_count"] = mapped
     pack_meta["unmapped_count"] = unmapped
 
+    # Rebuild hygiene: this build never deletes anything from the pack
+    # folder, so a file left behind by an earlier build (for example a
+    # pre-correction crop-dimension Azahar name whose record is now
+    # excluded) would otherwise sit silently beside the new pack --
+    # and Azahar loads whatever the folder contains. Report every
+    # pre-existing file this run did not generate, by name.
+    generated = set(seen_dest) | {"forge_pack_meta.json"}
+    if mode in ("azahar", "mapped"):
+        generated.add("pack.json")
+    stale_files = sorted(
+        name for name in os.listdir(pack_dir)
+        if name not in generated
+        and os.path.isfile(os.path.join(pack_dir, name))
+    )
+    pack_meta["stale_files"] = stale_files
+    pack_meta["stale_file_count"] = len(stale_files)
+    if stale_files:
+        logger.warning(
+            "Pack folder %s already contained %d file(s) not generated "
+            "by this build, left untouched: %s",
+            pack_dir, len(stale_files), ", ".join(stale_files),
+        )
+
+    mode_warning: Optional[str] = None
     if mode == "azahar":
         if not cityhash_available():
-            pack_meta["warning"] = (
+            mode_warning = (
                 "Azahar pack built, but no CityHash64 backend was available "
                 "at runtime. Check that tex_forge.textures._cityhash_pure is "
                 "importable, or `pip install cityhash` for the native module."
             )
     elif mode == "mapped":
-        pack_meta["warning"] = None
+        mode_warning = None
     else:
-        pack_meta["warning"] = (
+        mode_warning = (
             "STAGING PACK: This pack does NOT contain runtime texture hashes "
             "and is not a drop-in for Azahar/Citra. Re-extract the ROM with "
             "current Forge to produce a drop-in pack -- no emulator dump "
             "needed. Alternatively, run the emulator's texture dumper and "
             "use 'import-dump' followed by build-pack with mode=mapped."
         )
+
+    warning_parts: List[str] = []
+    if legacy_ids:
+        warning_parts.append(
+            "WARNING: "
+            f"{pack_meta['legacy_dimensions_count']} texture record(s) "
+            f"({', '.join(legacy_ids)}) predate the D8 dimension "
+            "correction: they carry no dimensions_basis marker, so "
+            "their width/height are unverified and may be crop "
+            "dimensions rather than storage dimensions. They were "
+            "EXCLUDED from this pack rather than included on the "
+            "strength of unverified dimensions. Re-extract the ROM "
+            "with the current Forge to repair those records, then "
+            "rebuild the pack."
+        )
+    if stale_files:
+        warning_parts.append(
+            "WARNING: "
+            f"{len(stale_files)} file(s) already present in the pack "
+            "folder were NOT generated by this build and were left "
+            f"untouched: {', '.join(stale_files)}. They may be "
+            "leftovers from an earlier build (for example "
+            "pre-correction crop-dimension names whose records are "
+            "now excluded), and Azahar will still load them. If they "
+            "should not ship, delete or move them yourself, then "
+            "rebuild the pack."
+        )
+    if mode_warning is not None:
+        warning_parts.append(mode_warning)
+    pack_meta["warning"] = "\n".join(warning_parts) if warning_parts else None
 
     # Forge's own audit metadata goes in forge_pack_meta.json -- NOT pack.json.
     # Azahar reads pack.json from the load folder as its texture-pack config;

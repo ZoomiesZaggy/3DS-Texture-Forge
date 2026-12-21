@@ -5,6 +5,8 @@ import logging
 from typing import List, Dict, Any
 from PIL import Image, ImageDraw, ImageFont
 
+from tex_forge.output.manifest import cropped_display_size
+
 logger = logging.getLogger(__name__)
 
 # Thumbnail size and layout
@@ -109,11 +111,18 @@ def generate_contact_sheet(
             label = label[:17] + "..."
         draw.text((x0 + 3, label_y + 2), label, fill=LABEL_COLOR, font=font)
 
-        # Dimensions + format sublabel
+        # Dimensions + format sublabel. width / height are the storage
+        # dimensions; when the PNG shows a smaller visible region, say
+        # so explicitly ("<display> of <storage>") instead of letting
+        # the storage size pose as the image size.
         w = rec.get("width", "?")
         h = rec.get("height", "?")
         fmt = rec.get("detected_format", "?")
-        sublabel = f"{w}x{h} {fmt}"
+        display = cropped_display_size(rec)
+        if display:
+            sublabel = f"{display[0]}x{display[1]} of {w}x{h} {fmt}"
+        else:
+            sublabel = f"{w}x{h} {fmt}"
         draw.text((x0 + 3, label_y + 16), sublabel, fill=SUBLABEL_COLOR, font=font_small)
 
     out_path = os.path.join(output_dir, filename)
