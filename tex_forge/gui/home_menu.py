@@ -1,54 +1,49 @@
-"""3DS Texture Forge: HOME Menu UI.
+"""3DS Texture Forge desktop window.
 
-A reskin of the GUI styled after the Nintendo 3DS HOME Menu. It reuses
-tex_forge.gui.backend unchanged and is built as a replacement for the vendored
-_gui_app_v1.py. entry.py keeps launching v1 until this reaches parity.
-
-Design split (see PROGRESS.md): a non-interactive top "stage" that previews
-work, and an interactive bottom "workbench" (the game grid, controls, queue).
-
-Pass 1 scope: window shell with the stage/workbench split, the top status bar,
-and the game grid populating from the configured ROM paths. Selecting a tile
-loads its metadata into the stage via scan_rom and queues it. Extraction wiring,
-the heartbeat LED behavior, full 3DS visual polish, the Activity Log, and theme
-switching come in later passes.
+Dark theme by default (Sky and Coral stay available). The window is a shell
+around tex_forge.gui.backend: scan, extract, icons, and banners are unchanged.
 
 House rule: no em dashes anywhere (use commas, colons, semicolons, parentheses).
 
-Run standalone for testing:  python -m tex_forge.gui.home_menu
+Run standalone:  python -m tex_forge.gui.home_menu
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import os
+import re
 import sys
 import threading
+import time
+from datetime import datetime
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import (
-    Qt, QThread, Signal, QTimer, QSize, QDateTime, QRectF,
-    QPropertyAnimation, QEasingCurve,
+    Qt, QThread, Signal, QTimer, QSize, QRectF,
+    QPropertyAnimation, QEasingCurve, QObject,
 )
 from PySide6.QtGui import (
     QColor, QFont, QPainter, QPixmap, QBrush, QPen, QImage,
-    QPainterPath, QLinearGradient, QFontDatabase,
+    QPainterPath, QLinearGradient, QFontDatabase, QIcon,
+    QPalette, QTextCursor, QCursor, QGuiApplication,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-    QMenu, QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget,
-    QFileDialog, QSizePolicy, QGraphicsDropShadowEffect,
-    QGraphicsOpacityEffect,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMainWindow, QMenu, QPushButton, QScrollArea, QSplitter, QVBoxLayout,
+    QWidget, QFileDialog, QSizePolicy, QGraphicsOpacityEffect,
+    QProgressBar, QTextEdit,
 )
 
-import json
-import re
-
+from tex_forge import __version__
 from tex_forge.gui.backend import (
     scan_rom, run_extraction, get_output_previews, get_rom_icon_rgba,
     get_rom_banner_rgba,
 )
 from tex_forge.gui.config import load_config, save_config
+from tex_forge.gui.theme import THEME, THEMES, set_theme, build_qss
 from tex_forge.metadata.games import get_game_name
 from tex_forge.output.manifest import cropped_display_size
 
@@ -68,82 +63,76 @@ def rgba_to_pixmap(arr) -> Optional[QPixmap]:
         return None
 
 
-# ==============================================================
-# Theme (Pass 1 ships the default Sky palette; switching is a later pass)
-# ==============================================================
-
-SKY_THEME = {
-    "name": "Sky",
-    "bg_top": "#B3E5FC",
-    "bg_bottom": "#E1F5FE",
-    "stage_bg": "#0E2A38",      # the top screen reads like a lit panel
-    "stage_text": "#EAF6FB",
-    "stage_dim": "#9FC4D4",
-    "tile_bg": "#FFFFFF",
-    "tile_border": "#BFE3F4",
-    "tile_sel": "#00B7EB",
-    "text": "#2B3A42",
-    "text_dim": "#5C7682",
-    "accent": "#00B7EB",
-    "brand_red": "#E60012",
-    "seam": "#6FA8C4",
-    "panel": "#EAF6FC",
-}
-
-DARK_THEME = {
-    "name": "Dark",
-    "bg_top": "#1B2733",
-    "bg_bottom": "#10171F",
-    "stage_bg": "#0A1118",
-    "stage_text": "#E8F0F5",
-    "stage_dim": "#8AA0AE",
-    "tile_bg": "#1E2C39",
-    "tile_border": "#33485A",
-    "tile_sel": "#00B7EB",
-    "text": "#E8F0F5",
-    "text_dim": "#8DA2B0",
-    "accent": "#00B7EB",
-    "brand_red": "#E60012",
-    "seam": "#33485A",
-    "panel": "#26384A",
-}
-
-CORAL_THEME = {
-    "name": "Coral",
-    "bg_top": "#FFE0D6",
-    "bg_bottom": "#FFF2EC",
-    "stage_bg": "#3A1E1A",
-    "stage_text": "#FFEDE6",
-    "stage_dim": "#D8A99B",
-    "tile_bg": "#FFFFFF",
-    "tile_border": "#F5C9BC",
-    "tile_sel": "#FF6B4A",
-    "text": "#3A2A24",
-    "text_dim": "#8A6A5E",
-    "accent": "#FF6B4A",
-    "brand_red": "#E60012",
-    "seam": "#E8A593",
-    "panel": "#FFE3DA",
-}
-
-THEMES = {"sky": SKY_THEME, "dark": DARK_THEME, "coral": CORAL_THEME}
-
-# Active theme. A mutable copy so set_theme() can swap values in place and every
-# THEME[...] lookup (including those baked into stylesheets we re-run on a theme
-# change, and those read at paint time) picks up the new palette.
-THEME = dict(SKY_THEME)
+def format_elapsed(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours:d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
 
 
-def set_theme(name: str) -> None:
-    """Swap the active palette in place (keeps the THEME identity stable)."""
-    palette = THEMES.get(name, SKY_THEME)
-    THEME.clear()
-    THEME.update(palette)
+def _esc(text: str) -> str:
+    return (str(text).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
 
 
-def _lighten(hexstr: str, factor: int = 118) -> str:
-    """Return a lighter shade of a hex color (factor > 100 lightens)."""
-    return QColor(hexstr).lighter(factor).name()
+def layout_two_lines(text: str, width: int, advance, elide) -> List[str]:
+    """Fit a title into two lines.
+
+    Underscores count as spaces, so a ROM filename can use both lines.
+    A single token wider than the tile is split across the two lines instead
+    of being ellipsized on line 1 with line 2 left empty. `advance(text)` is
+    the pixel width. `elide(text, width)` returns the ellipsized string.
+    """
+    words = text.replace("_", " ").split()
+    if not words or width <= 0:
+        return []
+
+    def split_wide(token: str) -> List[str]:
+        best = 0
+        low, high = 1, len(token)
+        while low <= high:
+            mid = (low + high) // 2
+            if advance(token[:mid]) <= width:
+                best = mid
+                low = mid + 1
+            else:
+                high = mid - 1
+        if best <= 0:
+            best = 1
+        head, tail = token[:best], token[best:]
+        if not tail:
+            return [head]
+        if advance(tail) > width:
+            tail = elide(tail, width)
+        return [head, tail]
+
+    if len(words) == 1 and advance(words[0]) > width:
+        return split_wide(words[0])
+
+    def pack(start: int):
+        current = words[start]
+        index = start + 1
+        while index < len(words):
+            trial = current + " " + words[index]
+            if advance(trial) <= width:
+                current = trial
+                index += 1
+            else:
+                break
+        if advance(current) > width:
+            current = elide(current, width)
+        return current, index
+
+    first, index = pack(0)
+    if index >= len(words):
+        return [first]
+    rest = " ".join(words[index:])
+    if advance(rest) <= width:
+        return [first, rest]
+    return [first, elide(rest, width)]
+
 
 # Rounded humanist sans, bundled (OFL). Resolved through _asset so it works both
 # from source and from a PyInstaller bundle. Falls back to a rounded stack.
@@ -177,6 +166,79 @@ def load_app_font() -> str:
     except Exception:
         pass  # fall back to the platform default; the UI still works
     return FONT_FAMILY
+
+
+def app_icon() -> QIcon:
+    """Multi-resolution mark drawn for this app (see assets/icons)."""
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 128, 256):
+        path = _asset("assets", "icons", f"app-{size}.png")
+        if os.path.exists(path):
+            icon.addFile(path, QSize(size, size))
+    if icon.isNull():
+        ico = _asset("assets", "icons", "app.ico")
+        if os.path.exists(ico):
+            return QIcon(ico)
+    return icon
+
+
+def glyph_icon(name: str) -> QIcon:
+    """UI glyph toned for the active palette (light strokes on dark, or the reverse)."""
+    tone = THEME.get("glyph", "light")
+    path = _asset("assets", "icons", f"{name}-{tone}.png")
+    if os.path.exists(path):
+        return QIcon(path)
+    return QIcon()
+
+
+def _named(widget, name: str):
+    widget.setObjectName(name)
+    widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    return widget
+
+
+def _apply_palette(app: QApplication, theme: dict) -> None:
+    pal = app.palette()
+
+    def put(role, hexstr, group=None):
+        color = QColor(hexstr)
+        if group is None:
+            pal.setColor(role, color)
+        else:
+            pal.setColor(group, role, color)
+
+    put(QPalette.ColorRole.Window, theme["bg"])
+    put(QPalette.ColorRole.WindowText, theme["text"])
+    put(QPalette.ColorRole.Base, theme["input_bg"])
+    put(QPalette.ColorRole.AlternateBase, theme["surface"])
+    put(QPalette.ColorRole.Text, theme["text"])
+    put(QPalette.ColorRole.Button, theme["surface"])
+    put(QPalette.ColorRole.ButtonText, theme["text"])
+    put(QPalette.ColorRole.Highlight, theme["accent"])
+    put(QPalette.ColorRole.HighlightedText, theme["on_accent"])
+    put(QPalette.ColorRole.ToolTipBase, theme["panel"])
+    put(QPalette.ColorRole.ToolTipText, theme["text"])
+    put(QPalette.ColorRole.PlaceholderText, theme["text_dim"])
+    dis = QPalette.ColorGroup.Disabled
+    put(QPalette.ColorRole.WindowText, theme["disabled_fg"], dis)
+    put(QPalette.ColorRole.Text, theme["disabled_fg"], dis)
+    put(QPalette.ColorRole.ButtonText, theme["disabled_fg"], dis)
+    app.setPalette(pal)
+
+
+def apply_app_theme(app: QApplication) -> None:
+    """Fusion + palette + the single stylesheet. Safe to call on a theme change."""
+    if app is None:
+        return
+    app.setStyle("Fusion")
+    _apply_palette(app, THEME)
+    check = _asset("assets", "icons", "check.png")
+    chevron = _asset("assets", "icons", f"chevron-{THEME.get('glyph', 'light')}.png")
+    app.setStyleSheet(build_qss(
+        THEME,
+        check_icon=check if os.path.exists(check) else "",
+        chevron_icon=chevron if os.path.exists(chevron) else "",
+    ))
 
 
 # Single source of truth for ROM extensions lives in the loader; the CLI
@@ -369,23 +431,23 @@ class Job:
 
 
 # ==============================================================
-# Hinge LED (idle state in Pass 1; job-driven states come in Pass 2)
+# Status light (idle / busy / milestone / error)
 # ==============================================================
 
 class HingeLED(QFrame):
-    """Small status light styled after the 3DS hinge notification LED.
+    """Small status light.
 
-    States (see handoff):
-      idle      -> steady cyan/blue (ready)
+    States:
+      idle      -> steady cyan (ready)
       busy      -> pulsing green (actively extracting)
-      milestone -> brief orange flash (e.g. crossing a texture-count threshold)
+      milestone -> brief orange flash (crossing a texture-count threshold)
       error     -> steady red (a job entered FAILED)
     """
 
-    IDLE = QColor("#00B7EB")
-    BUSY = QColor("#34D058")
-    MILESTONE = QColor("#F5A623")
-    ERROR = QColor("#E60012")
+    IDLE = QColor("#3EC6FF")
+    BUSY = QColor("#3DDC97")
+    MILESTONE = QColor("#F0B429")
+    ERROR = QColor("#FF5C7A")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -469,61 +531,106 @@ class HingeLED(QFrame):
         p.end()
 
 
-# ==============================================================
-# Top status bar (HOME Menu style: clock/date left, indicators right)
-# ==============================================================
+class ElidedLabel(QLabel):
+    """Single-line label that ellipsizes the middle when the pane is narrow."""
 
-class StatusStrip(QWidget):
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(parent)
+        self._full = text
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def set_full_text(self, text: str, tip: str = ""):
+        self._full = text
+        self.setToolTip(tip or text)
+        self._apply()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply()
+
+    def _apply(self):
+        width = self.width()
+        if width <= 8:
+            self.setText(self._full)
+            return
+        self.setText(self.fontMetrics().elidedText(
+            self._full, Qt.TextElideMode.ElideMiddle, max(8, width - 4)))
+
+
+class DropFrame(QFrame):
+    """Visible drop target. Forwards the drop to the main window."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(30)
-        self.setStyleSheet(
-            f"background: {THEME['bg_top']};"
-        )
+        self.setObjectName("DropHint")
+        self.setAcceptDrops(True)
+        self.setProperty("hot", "false")
+
+    def dragEnterEvent(self, event):
+        self.window().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        self.window().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event):
+        pos = self.mapFromGlobal(QCursor.pos())
+        if self.rect().contains(pos):
+            event.ignore()
+            return
+        self.window().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self.window().dropEvent(event)
+
+
+# ==============================================================
+# Header: name, version, stats, theme, settings, status light
+# ==============================================================
+
+class Header(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        _named(self, "Header")
+        self.setMinimumHeight(64)
+        self.setMaximumHeight(80)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 0, 12, 0)
-        lay.setSpacing(8)
+        lay.setContentsMargins(16, 8, 16, 8)
+        lay.setSpacing(10)
 
-        self.clock = QLabel("")
-        self.clock.setStyleSheet(
-            f"color: {THEME['text']}; font-size: 12px; font-weight: bold;"
-        )
-        lay.addWidget(self.clock)
-        lay.addStretch()
+        self.mark = QLabel()
+        self.mark.setFixedSize(32, 32)
+        lay.addWidget(self.mark)
 
-        # Decorative signal bars + notification dot + a battery style plate.
-        self.signal = QLabel("▮ ▮ ▮")  # three small bars
-        self.signal.setStyleSheet(f"color: {THEME['text_dim']}; font-size: 11px;")
-        lay.addWidget(self.signal)
+        self.title = QLabel("3DS Texture Forge")
+        self.title.setObjectName("AppTitle")
+        lay.addWidget(self.title)
 
+        self.version = QLabel(f"v{__version__}")
+        self.version.setObjectName("VersionPill")
+        lay.addWidget(self.version)
+
+        lay.addStretch(1)
         self.led = HingeLED()
         lay.addWidget(self.led)
+        self._refresh_mark()
 
-        self.battery = QLabel("\U0001F50B")  # battery glyph (decorative slot)
-        self.battery.setStyleSheet(f"color: {THEME['text']}; font-size: 12px;")
-        lay.addWidget(self.battery)
+    def place_shelf(self, shelf: QWidget):
+        lay = self.layout()
+        lay.insertWidget(lay.count() - 1, shelf)
 
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start(1000)
-        self._tick()
-
-    def _tick(self):
-        now = QDateTime.currentDateTime()
-        self.clock.setText(now.toString("ddd  MMM d   h:mm AP"))
+    def _refresh_mark(self):
+        pix = app_icon().pixmap(QSize(32, 32))
+        if not pix.isNull():
+            self.mark.setPixmap(pix)
 
     def apply_theme(self):
-        self.setStyleSheet(f"background: {THEME['bg_top']};")
-        self.clock.setStyleSheet(
-            f"color: {THEME['text']}; font-size: 12px; font-weight: bold;"
-        )
-        self.signal.setStyleSheet(f"color: {THEME['text_dim']}; font-size: 11px;")
-        self.battery.setStyleSheet(f"color: {THEME['text']}; font-size: 12px;")
+        self._refresh_mark()
         self.led.update()
 
 
 # ==============================================================
-# Checkerboard texture preview (the stage's looking-glass)
+# Checkerboard texture preview
 # ==============================================================
 
 class CheckerPreview(QLabel):
@@ -532,7 +639,7 @@ class CheckerPreview(QLabel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pix: Optional[QPixmap] = None
-        self.setMinimumSize(220, 160)
+        self.setMinimumSize(140, 48)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._placeholder = "Select a game to load it onto the stage"
         self._opacity = QGraphicsOpacityEffect(self)
@@ -546,14 +653,13 @@ class CheckerPreview(QLabel):
         self._fade_in()
 
     def _fade_in(self):
-        # quick, non-blocking fade so the stage "swaps" rather than hard-cuts
         anim = QPropertyAnimation(self._opacity, b"opacity", self)
-        anim.setDuration(200)
-        anim.setStartValue(0.3)
+        anim.setDuration(180)
+        anim.setStartValue(0.35)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         anim.start()
-        self._fade = anim  # keep a reference
+        self._fade = anim
 
     def set_placeholder(self, text: str):
         self._placeholder = text
@@ -562,10 +668,9 @@ class CheckerPreview(QLabel):
     def paintEvent(self, event):
         p = QPainter(self)
         rect = self.rect()
-        # checkerboard
         cell = 12
-        light = QColor("#1b3b4b")
-        dark = QColor("#15323f")
+        light = QColor(THEME["checker_light"])
+        dark = QColor(THEME["checker_dark"])
         for y in range(rect.top(), rect.bottom() + cell, cell):
             for x in range(rect.left(), rect.right() + cell, cell):
                 c = light if ((x // cell + y // cell) % 2 == 0) else dark
@@ -586,38 +691,40 @@ class CheckerPreview(QLabel):
 
 
 # ==============================================================
-# Stage (top screen): preview + metadata readout
+# Stage: selected game, banner, and the latest texture sample
 # ==============================================================
 
 class Stage(QWidget):
+    """Selected-game band. Compact until a ROM is loaded, then tall enough
+    for the metadata rows."""
+
+    density_changed = Signal(bool)  # True when the band is compact
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setStyleSheet(f"background: {THEME['stage_bg']};")
+        _named(self, "Stage")
+        self._compact = True
+        self._meta = None  # ("dim"|"err"|"rows", title, payload)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(18, 14, 18, 14)
-        lay.setSpacing(18)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(16)
 
         self.preview = CheckerPreview()
         self.preview.setSizePolicy(QSizePolicy.Policy.Expanding,
                                    QSizePolicy.Policy.Expanding)
         lay.addWidget(self.preview, 3)
 
-        # metadata column
         meta = QVBoxLayout()
         meta.setSpacing(6)
         self.title = QLabel("No game loaded")
+        self.title.setObjectName("StageTitle")
         self.title.setWordWrap(True)
-        self.title.setStyleSheet(
-            f"color: {THEME['stage_text']}; font-size: 17px; font-weight: bold;"
-        )
         meta.addWidget(self.title)
 
         self.fields = QLabel("")
+        self.fields.setObjectName("StageFields")
         self.fields.setWordWrap(True)
         self.fields.setTextFormat(Qt.TextFormat.RichText)
-        self.fields.setStyleSheet(
-            f"color: {THEME['stage_dim']}; font-size: 12px;"
-        )
         self.fields.setAlignment(Qt.AlignmentFlag.AlignTop)
         meta.addWidget(self.fields)
         meta.addStretch()
@@ -625,36 +732,86 @@ class Stage(QWidget):
         meta_box = QWidget()
         meta_box.setLayout(meta)
         lay.addWidget(meta_box, 2)
+        self._apply_density(True)
+
+    def is_compact(self) -> bool:
+        return self._compact
+
+    def _apply_density(self, compact: bool):
+        """Short band while idle. Taller once a game or a run is on screen."""
+        if getattr(self, "_density_ready", False) and self._compact == compact:
+            return
+        self._density_ready = True
+        self._compact = compact
+        if compact:
+            self.setMinimumHeight(72)
+            self.setMaximumHeight(92)
+            self.preview.setMinimumHeight(48)
+            self.preview.setMaximumHeight(68)
+        else:
+            self.setMinimumHeight(140)
+            self.setMaximumHeight(168)
+            self.preview.setMinimumHeight(96)
+            self.preview.setMaximumHeight(16777215)
+        self.updateGeometry()
+        self.density_changed.emit(compact)
+
+    def _paint_meta(self):
+        if not self._meta:
+            return
+        kind, title, payload = self._meta
+        self.title.setText(title)
+        if kind == "err":
+            self.fields.setText(
+                f"<span style='color:{THEME['error']}'>{_esc(payload)}</span>"
+            )
+        elif kind == "dim":
+            self.fields.setText(
+                f"<span style='color:{THEME['stage_dim']}'>{_esc(payload)}</span>"
+            )
+        elif kind == "rows":
+            # Two columns so six fields fit in the short band without clipping
+            # the last row (Chain) or stealing height from the game grid.
+            cells = [
+                f"<td style='padding:0 14px 2px 0'>"
+                f"<b style='color:{THEME['stage_text']}'>{_esc(k)}:</b> "
+                f"{_esc(v)}</td>"
+                for k, v in payload
+            ]
+            rows = [
+                "<tr>" + "".join(cells[i:i + 2]) + "</tr>"
+                for i in range(0, len(cells), 2)
+            ]
+            self.fields.setText(
+                "<table style='border-collapse:collapse'>"
+                + "".join(rows) + "</table>"
+            )
+        else:
+            self.fields.setText("")
 
     def show_loading(self, filepath: str):
-        self.title.setText("Loading...")
-        self.fields.setText(
-            f"<span style='color:{THEME['stage_dim']}'>"
-            f"Reading {os.path.basename(filepath)}</span>"
-        )
+        self._apply_density(False)
+        self._meta = ("dim", "Loading...", f"Reading {os.path.basename(filepath)}")
+        self._paint_meta()
         self.preview.set_pixmap(None)
         self.preview.set_placeholder("Reading ROM...")
 
     def show_metadata(self, filepath: str, result: Dict):
+        self._apply_density(False)
         if not result.get("success"):
             if result.get("is_encrypted"):
-                self.title.setText("ROM is encrypted")
-                self.fields.setText(
-                    f"<span style='color:{THEME['brand_red']}'>"
-                    "Decrypt with GodMode9 first.</span>"
-                )
+                self._meta = ("err", "ROM is encrypted",
+                              "Decrypt with GodMode9 first.")
             else:
-                self.title.setText("Cannot read ROM")
-                self.fields.setText(
-                    f"<span style='color:{THEME['brand_red']}'>"
-                    f"{result.get('error_message', 'Unknown error')}</span>"
-                )
+                self._meta = ("err", "Cannot read ROM",
+                              result.get("error_message", "Unknown error"))
+            self._paint_meta()
+            self.preview.set_pixmap(None)
             self.preview.set_placeholder("No preview")
             return
 
         name = get_game_name(result.get("title_id", ""),
                              result.get("product_code", ""))
-        self.title.setText(name)
         try:
             size_mb = os.path.getsize(filepath) / (1024 * 1024)
         except OSError:
@@ -667,30 +824,27 @@ class Stage(QWidget):
             ("ROM size", f"{size_mb:.0f} MB"),
             ("Chain", result.get("chain", "")),
         ]
-        html = "<br>".join(
-            f"<b style='color:{THEME['stage_text']}'>{k}:</b> {v}"
-            for k, v in rows
-        )
-        self.fields.setText(html)
+        self._meta = ("rows", name, rows)
+        self._paint_meta()
         self.preview.set_pixmap(None)
-        self.preview.set_placeholder("Queue this game and press Start to extract")
+        self.preview.set_placeholder("Queue this game and press Extract")
 
     def show_extracting(self, game_name: str, current: int, total: int,
                         decoded_ok: int):
-        self.title.setText(f"Extracting: {game_name}")
+        self._apply_density(False)
         pct = (current / total * 100) if total else 0
-        self.fields.setText(
-            f"<b style='color:{THEME['stage_text']}'>Progress:</b> "
-            f"{current}/{total} files ({pct:.0f}%)<br>"
-            f"<b style='color:{THEME['stage_text']}'>Textures decoded:</b> "
-            f"{decoded_ok:,}"
-        )
+        rows = [
+            ("Progress", f"{current}/{total} files ({pct:.0f}%)"),
+            ("Textures decoded", f"{decoded_ok:,}"),
+        ]
+        self._meta = ("rows", f"Extracting: {game_name}", rows)
+        self._paint_meta()
         self.preview.set_placeholder("Decoding textures...")
 
     def show_texture(self, game_name: str, png_path: str, rec: dict,
                     summary: dict):
         """Show one decoded texture as the stage sample, with real metadata."""
-        self.title.setText(game_name)
+        self._apply_density(False)
         pix = QPixmap(png_path) if png_path else None
         self.preview.set_pixmap(pix)
         if pix is None or pix.isNull():
@@ -724,37 +878,29 @@ class Stage(QWidget):
              else "(normal mode; use Azahar mode for hashes)"),
             ("Decoded", f"{decoded:,} ok / {unique:,} unique"),
         ]
-        self.fields.setText("<br>".join(
-            f"<b style='color:{THEME['stage_text']}'>{k}:</b> {v}"
-            for k, v in rows
-        ))
+        self._meta = ("rows", game_name, rows)
+        self._paint_meta()
 
     def apply_theme(self):
-        self.setStyleSheet(f"background: {THEME['stage_bg']};")
-        self.title.setStyleSheet(
-            f"color: {THEME['stage_text']}; font-size: 17px; font-weight: bold;"
-        )
-        self.fields.setStyleSheet(
-            f"color: {THEME['stage_dim']}; font-size: 12px;"
-        )
+        self._paint_meta()
         self.preview.update()
 
 
 # ==============================================================
-# Game tile (workbench grid)
+# Game tile
 # ==============================================================
 
 class IconPlate(QWidget):
-    """Glossy rounded icon plate: gradient base, the icon (or initials), and a
-    soft top sheen, all painted so the gloss reads like a real 3DS tile."""
+    """Rounded icon well: gradient base plus the icon (or initials)."""
 
-    RADIUS = 12
+    RADIUS = 10
 
     def __init__(self, initials: str, parent=None):
         super().__init__(parent)
         self._initials = initials
         self._pix: Optional[QPixmap] = None
-        self.setFixedHeight(82)
+        self.setFixedHeight(62)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
     def set_icon(self, pix: Optional[QPixmap]):
         self._pix = pix
@@ -768,15 +914,13 @@ class IconPlate(QWidget):
         path.addRoundedRect(r, self.RADIUS, self.RADIUS)
         p.setClipPath(path)
 
-        # base gradient (white to pale)
         grad = QLinearGradient(0, r.top(), 0, r.bottom())
-        grad.setColorAt(0.0, QColor("#ffffff"))
+        grad.setColorAt(0.0, QColor(THEME["tile_bg"]).lighter(118))
         grad.setColorAt(1.0, QColor(THEME["panel"]))
         p.fillPath(path, QBrush(grad))
 
-        # icon or initials
         if self._pix is not None and not self._pix.isNull():
-            side = int(min(r.width(), r.height())) - 14
+            side = int(min(r.width(), r.height())) - 12
             scaled = self._pix.scaled(
                 side, side, Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
@@ -786,19 +930,9 @@ class IconPlate(QWidget):
             p.drawPixmap(int(x), int(y), scaled)
         else:
             p.setPen(QColor(THEME["accent"]))
-            p.setFont(QFont(FONT_FAMILY, 20, QFont.Weight.Bold))
+            p.setFont(QFont(FONT_FAMILY, 18, QFont.Weight.Bold))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._initials)
 
-        # gloss: a soft highlight across the top half
-        gloss_rect = QRectF(r.left(), r.top(), r.width(), r.height() * 0.52)
-        gpath = QPainterPath()
-        gpath.addRoundedRect(gloss_rect, self.RADIUS, self.RADIUS)
-        gloss = QLinearGradient(0, gloss_rect.top(), 0, gloss_rect.bottom())
-        gloss.setColorAt(0.0, QColor(255, 255, 255, 120))
-        gloss.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillPath(gpath, QBrush(gloss))
-
-        # crisp inner border
         p.setClipping(False)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(QColor(THEME["tile_border"]), 1))
@@ -806,11 +940,54 @@ class IconPlate(QWidget):
         p.end()
 
 
+class TwoLineTitle(QWidget):
+    """Two centered lines. Extra words end on line 2 with an ellipsis."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self._full = text
+        font = QFont(FONT_FAMILY)
+        font.setPixelSize(11)
+        self.setFont(font)
+        self.setFixedHeight(self.fontMetrics().lineSpacing() * 2 + 2)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setToolTip(text)
+
+    def set_text(self, text: str):
+        self._full = text
+        self.setToolTip(text)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        painter.setPen(QColor(THEME["text"]))
+        painter.setFont(self.font())
+        metrics = painter.fontMetrics()
+        width = max(1, self.width())
+
+        def advance(value: str) -> int:
+            return metrics.horizontalAdvance(value)
+
+        def elide(value: str, limit: int) -> str:
+            return metrics.elidedText(value, Qt.TextElideMode.ElideRight, limit)
+
+        lines = layout_two_lines(self._full, width, advance, elide)
+        line_h = metrics.lineSpacing()
+        for index, line in enumerate(lines):
+            painter.drawText(
+                QRectF(0, index * line_h, self.width(), line_h),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                line,
+            )
+        painter.end()
+
+
 class GameTile(QFrame):
     clicked = Signal(str)
 
-    TILE_W = 124
-    TILE_H = 136
+    TILE_W = 120
+    TILE_H = 116
 
     def __init__(self, filepath: str, parent=None):
         super().__init__(parent)
@@ -818,29 +995,19 @@ class GameTile(QFrame):
         self._selected = False
         self.setFixedSize(self.TILE_W, self.TILE_H)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setProperty("tile", "true")
+        self.setProperty("selected", "false")
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 8, 8, 6)
-        lay.setSpacing(4)
+        lay.setContentsMargins(6, 6, 6, 4)
+        lay.setSpacing(2)
 
         self.plate = IconPlate(self._initials(filepath))
         lay.addWidget(self.plate)
 
-        self.name_label = QLabel(os.path.basename(filepath))
-        self.name_label.setWordWrap(True)
-        self.name_label.setAlignment(
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
-        )
-        self.name_label.setFixedHeight(34)
+        visible = os.path.splitext(os.path.basename(filepath))[0]
+        self.name_label = TwoLineTitle(visible)
         lay.addWidget(self.name_label)
-
-        # soft drop shadow under the tile (lifts on selection)
-        self._shadow = QGraphicsDropShadowEffect(self)
-        self._shadow.setBlurRadius(14)
-        self._shadow.setColor(QColor(20, 50, 70, 70))
-        self._shadow.setOffset(0, 3)
-        self.setGraphicsEffect(self._shadow)
-        self._pop = None
 
         self.setToolTip(filepath)
         self._apply_style()
@@ -860,43 +1027,14 @@ class GameTile(QFrame):
         return "".join(w[0] for w in words[:2]).upper()
 
     def set_selected(self, on: bool):
-        was = self._selected
         self._selected = on
         self._apply_style()
-        if on and not was:
-            self._animate_pop()
-
-    def _animate_pop(self):
-        # a quick "lift": the shadow blurs and floats up, then settles. Reads as
-        # a pop without fighting the grid layout.
-        anim = QPropertyAnimation(self._shadow, b"blurRadius", self)
-        anim.setDuration(240)
-        anim.setStartValue(14)
-        anim.setKeyValueAt(0.5, 30)
-        anim.setEndValue(22)
-        anim.setEasingCurve(QEasingCurve.Type.OutBack)
-        anim.start()
-        self._pop = anim  # keep a reference so it is not GC'd
 
     def _apply_style(self):
-        if self._selected:
-            border = THEME["tile_sel"]
-            width = 3
-            self._shadow.setColor(QColor(0, 183, 235, 150))  # accent glow
-            self._shadow.setOffset(0, 5)
-        else:
-            border = THEME["tile_border"]
-            width = 1
-            self._shadow.setColor(QColor(20, 50, 70, 70))
-            self._shadow.setOffset(0, 3)
-            self._shadow.setBlurRadius(14)
-        self.setStyleSheet(
-            f"GameTile {{ background: {THEME['tile_bg']};"
-            f" border: {width}px solid {border}; border-radius: 16px; }}"
-        )
-        self.name_label.setStyleSheet(
-            f"color: {THEME['text']}; font-size: 9px; border: none;"
-        )
+        self.setProperty("selected", "true" if self._selected else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
 
     def mousePressEvent(self, event):
         self.clicked.emit(self.filepath)
@@ -904,15 +1042,13 @@ class GameTile(QFrame):
 
 
 # ==============================================================
-# Settings dialog (extract options, previously config.json-only)
+# Settings dialog (same keys the main output section edits)
 # ==============================================================
 
 class SettingsDialog(QDialog):
     """Edit the extract options that run_extraction reads from config.
 
-    Until this existed, switching to Azahar output mode (the entire point of
-    the tool for texture-pack work) required hand-editing config.json. The
-    dialog edits a copy and only writes back on Save.
+    The dialog edits the shared config dict and only writes it on Save.
     """
 
     def __init__(self, cfg: dict, parent=None):
@@ -920,37 +1056,27 @@ class SettingsDialog(QDialog):
         self.cfg = cfg
         self.setWindowTitle("Extraction Settings")
         self.setModal(True)
-        self.setMinimumWidth(420)
-        self.setStyleSheet(
-            f"QDialog {{ background: {THEME['bg_bottom']}; }}"
-            f" QLabel {{ color: {THEME['text']}; font-size: 12px; }}"
-            f" QCheckBox {{ color: {THEME['text']}; font-size: 12px;"
-            f" spacing: 8px; }}"
-        )
+        self.setMinimumWidth(480)
+        self.setWindowIcon(app_icon())
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 14)
         lay.setSpacing(10)
 
-        # Output base folder
-        lay.addWidget(QLabel("Output base folder (a per-game subfolder is "
-                             "created inside it):"))
+        out_label = QLabel("Output base folder (a per-game subfolder is "
+                           "created inside it):")
+        lay.addWidget(out_label)
         out_row = QHBoxLayout()
         self.out_edit = QLineEdit(cfg.get("last_output_path", "")
                                   or os.path.abspath("output"))
-        self.out_edit.setStyleSheet(
-            f"QLineEdit {{ background: {THEME['tile_bg']}; color: {THEME['text']};"
-            f" border: 1px solid {THEME['tile_border']}; border-radius: 8px;"
-            f" padding: 6px 10px; font-size: 11px; }}"
-        )
         out_row.addWidget(self.out_edit, 1)
         btn_browse = QPushButton("Browse")
-        btn_browse.setStyleSheet(self._btn_style())
+        btn_browse.setIcon(glyph_icon("folder"))
+        btn_browse.setIconSize(QSize(16, 16))
         btn_browse.clicked.connect(self._browse)
         out_row.addWidget(btn_browse)
         lay.addLayout(out_row)
 
-        # Output mode
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("Output mode:"))
         self.mode_combo = QComboBox()
@@ -958,26 +1084,17 @@ class SettingsDialog(QDialog):
         self.mode_combo.addItem("Azahar (drop-in texture pack names)", "azahar")
         self.mode_combo.setCurrentIndex(
             1 if cfg.get("output_mode") == "azahar" else 0)
-        self.mode_combo.setStyleSheet(
-            f"QComboBox {{ background: {THEME['tile_bg']}; color: {THEME['text']};"
-            f" border: 1px solid {THEME['tile_border']}; border-radius: 8px;"
-            f" padding: 5px 10px; font-size: 11px; }}"
-            f" QComboBox QAbstractItemView {{ background: {THEME['tile_bg']};"
-            f" color: {THEME['text']};"
-            f" selection-background-color: {THEME['accent']};"
-            f" selection-color: #ffffff; }}"
-        )
         mode_row.addWidget(self.mode_combo, 1)
         lay.addLayout(mode_row)
 
         hint = QLabel("Azahar mode names files tex1_<W>x<H>_<CityHash64>_"
                       "<code>_mip0.png so the folder drops straight into "
                       "load/textures/<title_id>/.")
+        hint.setObjectName("Hint")
         hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {THEME['text_dim']}; font-size: 10px;")
+        hint.setTextFormat(Qt.TextFormat.PlainText)
         lay.addWidget(hint)
 
-        # Toggles
         self.chk_dedup = QCheckBox("Dedup (skip writing duplicate textures)")
         self.chk_dedup.setChecked(bool(cfg.get("dedup", False)))
         self.chk_scan_all = QCheckBox("Scan all files (ignore extension filter; slower)")
@@ -993,30 +1110,16 @@ class SettingsDialog(QDialog):
                     self.chk_new_folder, self.chk_verbose):
             lay.addWidget(chk)
 
-        # Buttons
         btn_row = QHBoxLayout()
         btn_row.addStretch()
         btn_cancel = QPushButton("Cancel")
-        btn_cancel.setStyleSheet(self._btn_style())
         btn_cancel.clicked.connect(self.reject)
         btn_row.addWidget(btn_cancel)
         btn_save = QPushButton("Save")
-        btn_save.setStyleSheet(self._btn_style(primary=True))
+        btn_save.setObjectName("Primary")
         btn_save.clicked.connect(self._save)
         btn_row.addWidget(btn_save)
         lay.addLayout(btn_row)
-
-    def _btn_style(self, primary: bool = False) -> str:
-        if primary:
-            bg, fg, hover = THEME["accent"], "#ffffff", _lighten(THEME["accent"])
-        else:
-            bg, fg, hover = THEME["tile_bg"], THEME["text"], THEME["panel"]
-        return (
-            f"QPushButton {{ background: {bg}; color: {fg}; font-size: 12px;"
-            f" font-weight: bold; padding: 6px 16px; border-radius: 14px;"
-            f" border: 1px solid {THEME['tile_border']}; }}"
-            f" QPushButton:hover {{ background: {hover}; }}"
-        )
 
     def _browse(self):
         path = QFileDialog.getExistingDirectory(self, "Output base folder",
@@ -1037,37 +1140,31 @@ class SettingsDialog(QDialog):
 
 
 # ==============================================================
-# Activity shelf (the heartbeat): lifetime + session stats + theme picker
+# Activity shelf: lifetime + session stats, theme, settings
 # ==============================================================
 
 class ActivityShelf(QWidget):
-    """Makes the system feel inhabited: lifetime textures and games processed
-    (persisted across launches), plus 'this session' counts framed lightly like
-    Play Coins. Also hosts the live theme picker."""
+    """Lifetime textures and games processed, plus this session's count."""
 
     theme_changed = Signal(str)
     settings_requested = Signal()
 
-    def __init__(self, current_theme: str = "sky", parent=None):
+    def __init__(self, current_theme: str = "dark", parent=None):
         super().__init__(parent)
         self._cards: Dict[str, QFrame] = {}
         self._values: Dict[str, QLabel] = {}
-        self._labels: Dict[str, QLabel] = {}
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(2, 0, 2, 0)
-        lay.setSpacing(10)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
 
-        self._brand = QLabel("Texture Forge")
-        lay.addWidget(self._brand)
-        lay.addStretch()
-
-        lay.addWidget(self._make_card("lifetime", "Lifetime textures", "0"))
-        lay.addWidget(self._make_card("games", "Games processed", "0"))
-        lay.addWidget(self._make_card("session", "This session", "0"))
+        lay.addWidget(self._make_card("lifetime", "Lifetime", "0"))
+        lay.addWidget(self._make_card("games", "Games", "0"))
+        lay.addWidget(self._make_card("session", "Session", "0"))
 
         self.theme_combo = QComboBox()
-        for key in ("sky", "dark", "coral"):
+        for key in ("dark", "sky", "coral"):
             self.theme_combo.addItem(THEMES[key]["name"], key)
         idx = max(0, self.theme_combo.findData(current_theme))
         self.theme_combo.setCurrentIndex(idx)
@@ -1079,23 +1176,24 @@ class ActivityShelf(QWidget):
         self.btn_settings = QPushButton("Settings")
         self.btn_settings.clicked.connect(self.settings_requested.emit)
         lay.addWidget(self.btn_settings)
-
         self.apply_theme()
 
     def _make_card(self, key: str, label: str, value: str) -> QFrame:
         card = QFrame()
+        card.setObjectName("StatChip")
         v = QVBoxLayout(card)
-        v.setContentsMargins(14, 6, 14, 6)
+        v.setContentsMargins(10, 4, 10, 4)
         v.setSpacing(0)
         val = QLabel(value)
+        val.setObjectName("StatValue")
         val.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lab = QLabel(label)
+        lab.setObjectName("StatCaption")
         lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(val)
         v.addWidget(lab)
         self._cards[key] = card
         self._values[key] = val
-        self._labels[key] = lab
         return card
 
     def set_stats(self, lifetime_tex: int, games: int, session_tex: int):
@@ -1104,42 +1202,302 @@ class ActivityShelf(QWidget):
         self._values["session"].setText(f"{session_tex:,}")
 
     def apply_theme(self):
-        self._brand.setStyleSheet(
-            f"color: {THEME['text']}; font-size: 14px; font-weight: bold;"
-        )
-        for key, card in self._cards.items():
-            card.setStyleSheet(
-                f"QFrame {{ background: {THEME['tile_bg']};"
-                f" border: 1px solid {THEME['tile_border']};"
-                f" border-radius: 12px; }}"
-            )
-            self._values[key].setStyleSheet(
-                f"color: {THEME['accent']}; font-size: 17px;"
-                f" font-weight: bold; border: none;"
-            )
-            self._labels[key].setStyleSheet(
-                f"color: {THEME['text_dim']}; font-size: 10px; border: none;"
-            )
-        self.theme_combo.setStyleSheet(
-            f"QComboBox {{ background: {THEME['tile_bg']}; color: {THEME['text']};"
-            f" border: 1px solid {THEME['tile_border']}; border-radius: 10px;"
-            f" padding: 5px 12px; font-size: 11px; }}"
-            f" QComboBox::drop-down {{ border: none; width: 18px; }}"
-            f" QComboBox QAbstractItemView {{ background: {THEME['tile_bg']};"
-            f" color: {THEME['text']};"
-            f" selection-background-color: {THEME['accent']};"
-            f" selection-color: #ffffff; outline: none; }}"
-        )
-        self.btn_settings.setStyleSheet(
-            f"QPushButton {{ background: {THEME['tile_bg']}; color: {THEME['text']};"
-            f" font-size: 11px; font-weight: bold; padding: 5px 14px;"
-            f" border-radius: 10px; border: 1px solid {THEME['tile_border']}; }}"
-            f" QPushButton:hover {{ background: {THEME['panel']}; }}"
-        )
+        self.btn_settings.setIcon(glyph_icon("gear"))
+        self.btn_settings.setIconSize(QSize(16, 16))
 
 
 # ==============================================================
-# Workbench (bottom screen): path bar, game grid, controls, queue
+# Progress, log, thumbnail strip
+# ==============================================================
+
+class LogView(QWidget):
+    """Read-only log. Warnings and errors use the palette's status colors."""
+
+    MAX_BLOCKS = 400
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.view = QTextEdit()
+        self.view.setObjectName("LogView")
+        self.view.setReadOnly(True)
+        self.view.setAcceptRichText(False)
+        self.view.setUndoRedoEnabled(False)
+        self.view.setMinimumHeight(36)
+        lay.addWidget(self.view)
+
+    def append_line(self, text: str, kind: str = "info"):
+        color = {
+            "ok": THEME["success"],
+            "warn": THEME["warning"],
+            "error": THEME["error"],
+        }.get(kind, THEME["text_dim"])
+        stamp = datetime.now().strftime("%H:%M:%S")
+        safe = _esc(text)
+        self.view.append(
+            f"<span style='color:{color}'>{stamp}  {safe}</span>"
+        )
+        extra = self.view.document().blockCount() - self.MAX_BLOCKS
+        if extra > 0:
+            cursor = self.view.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.Start)
+            for _ in range(extra):
+                cursor.select(QTextCursor.SelectionType.BlockUnderCursor)
+                cursor.removeSelectedText()
+                cursor.deleteChar()
+            self.view.moveCursor(QTextCursor.MoveOperation.End)
+
+
+class ThumbGrid(QWidget):
+    """Bounded thumbnail strip. At most MAX images, scaled once and cached."""
+
+    MAX = 16
+    CELL = 56
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cache: Dict[str, tuple] = {}
+        self._shown: List[str] = []
+        self._signature: List[tuple] = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.empty = QLabel("Decoded textures show up here.")
+        self.empty.setObjectName("Hint")
+        lay.addWidget(self.empty)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFixedHeight(self.CELL + 10)
+        self.scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        host = QWidget()
+        self.row = QHBoxLayout(host)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(8)
+        self.cells: List[QLabel] = []
+        for _ in range(self.MAX):
+            lab = QLabel()
+            lab.setObjectName("Thumb")
+            lab.setFixedSize(self.CELL, self.CELL)
+            lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lab.hide()
+            self.row.addWidget(lab)
+            self.cells.append(lab)
+        self.row.addStretch(1)
+        self.scroll.setWidget(host)
+        self.scroll.hide()
+        lay.addWidget(self.scroll)
+
+    def _file_stamp(self, path: str):
+        """mtime plus size, so an in-place rewrite is not treated as unchanged."""
+        try:
+            return (path, os.path.getmtime(path), os.path.getsize(path))
+        except OSError:
+            return (path, None, None)
+
+    def show_paths(self, paths: List[str]):
+        paths = [p for p in paths if p][:self.MAX]
+        signature = [self._file_stamp(path) for path in paths]
+        # Same paths are not enough: a PNG can be rewritten in place, or the
+        # first read can land on a partial file. Reload when the stamp
+        # changes, or when a previous read never produced a pixmap.
+        unchanged = signature == self._signature and all(
+            path in self._cache for path in paths)
+        if unchanged:
+            return
+        self._shown = list(paths)
+        self._signature = signature
+        any_pix = False
+        for i, lab in enumerate(self.cells):
+            if i >= len(paths):
+                lab.hide()
+                lab.clear()
+                continue
+            pix = self._load(paths[i])
+            if pix is None:
+                lab.hide()
+                lab.clear()
+                continue
+            lab.setPixmap(pix)
+            lab.setToolTip(paths[i])
+            lab.show()
+            any_pix = True
+        self.empty.setVisible(not any_pix)
+        self.scroll.setVisible(any_pix)
+
+    def _load(self, path: str):
+        try:
+            mtime = os.path.getmtime(path)
+            size = os.path.getsize(path)
+        except OSError:
+            return None
+        hit = self._cache.get(path)
+        if hit and hit[0] == mtime and hit[1] == size:
+            return hit[2]
+        pix = QPixmap(path)
+        if pix.isNull():
+            return None
+        scaled = pix.scaled(
+            self.CELL - 8, self.CELL - 8,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._cache[path] = (mtime, size, scaled)
+        if len(self._cache) > 48:
+            for key in list(self._cache):
+                if key not in self._shown:
+                    self._cache.pop(key, None)
+                if len(self._cache) <= 32:
+                    break
+        return scaled
+
+
+class ThumbListWorker(QThread):
+    """Directory walk for the thumbnail strip. Pixmaps stay on the GUI thread."""
+
+    listed = Signal(str, list)  # output_dir, paths
+
+    def __init__(self, output_dir: str, extra: str, cap: int):
+        super().__init__()
+        self.output_dir = output_dir
+        self.extra = extra
+        self.cap = cap
+
+    def run(self):
+        paths = get_output_previews(self.output_dir, max_count=self.cap)
+        if self.extra and self.extra not in paths:
+            paths = [self.extra, *paths][:self.cap]
+        self.listed.emit(self.output_dir, paths)
+
+
+class ProgressPanel(QWidget):
+    """Bar, current file, and decoded / failed / elapsed readouts."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._failed_pending = False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+
+        self.bar = QProgressBar()
+        self.bar.setObjectName("ExtractProgress")
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        self.bar.setFormat("%p%")
+        self.bar.setTextVisible(True)
+        lay.addWidget(self.bar)
+
+        file_cap = QLabel("Current file")
+        file_cap.setObjectName("MetricCaption")
+        lay.addWidget(file_cap)
+        self.file_label = ElidedLabel("Idle")
+        self.file_label.setObjectName("FileName")
+        lay.addWidget(self.file_label)
+
+        row = QHBoxLayout()
+        row.setSpacing(18)
+        self.decoded = self._metric(row, "Decoded", "0")
+        self.failed = self._metric(row, "Failed", "0")
+        self.elapsed = self._metric(row, "Elapsed", "00:00")
+        row.addStretch(1)
+        lay.addLayout(row)
+
+    def _metric(self, row: QHBoxLayout, caption: str, value: str) -> QLabel:
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        lab = QLabel(value)
+        lab.setObjectName("MetricValue")
+        cap = QLabel(caption)
+        cap.setObjectName("MetricCaption")
+        col.addWidget(lab)
+        col.addWidget(cap)
+        row.addLayout(col)
+        return lab
+
+    def begin_job(self):
+        self._failed_pending = True
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        self.bar.setFormat("%p%")
+        self.file_label.set_full_text("Starting")
+        self.decoded.setText("0")
+        self.failed.setText("pending")
+        self.elapsed.setText("00:00")
+
+    def update_progress(self, current: int, total: int, path: str, decoded_ok: int):
+        if total > 0:
+            self.bar.setRange(0, total)
+            self.bar.setValue(min(current, total))
+            self.bar.setFormat(f"%p%  {current}/{total}")
+        else:
+            self.bar.setRange(0, 0)
+        name = os.path.basename(path) if path else "Scanning"
+        self.file_label.set_full_text(name, path or name)
+        self.decoded.setText(f"{decoded_ok:,}")
+        if self._failed_pending:
+            self.failed.setText("pending")
+
+    def set_elapsed(self, seconds: float):
+        self.elapsed.setText(format_elapsed(seconds))
+
+    def finish_job(self, decoded: int, failed: int, elapsed_s: float, complete: bool):
+        self._failed_pending = False
+        self.decoded.setText(f"{int(decoded):,}")
+        self.failed.setText(f"{int(failed):,}")
+        self.elapsed.setText(format_elapsed(elapsed_s))
+        if complete:
+            self.bar.setRange(0, 100)
+            self.bar.setValue(100)
+            self.bar.setFormat("%p%")
+
+
+class _LogBridge(QObject):
+    """Queued hop from a worker thread's logging call onto the GUI thread."""
+
+    line = Signal(str, str)  # kind, message
+
+
+class _GuiLogHandler(logging.Handler):
+    """Forward tex_forge warnings and errors into the log panel.
+
+    Info records are shown only when verbose logging is on. Debug stays in
+    the rotating file log. The handler never raises into the pipeline.
+    """
+
+    def __init__(self, bridge: _LogBridge, verbose_getter):
+        super().__init__(level=logging.INFO)
+        self._bridge = bridge
+        self._verbose_getter = verbose_getter
+
+    def detach(self):
+        self._bridge = None
+
+    def emit(self, record: logging.LogRecord):
+        bridge = self._bridge
+        if bridge is None:
+            return
+        try:
+            if record.levelno < logging.WARNING:
+                if record.levelno < logging.INFO or not self._verbose_getter():
+                    return
+                kind = "info"
+            elif record.levelno >= logging.ERROR:
+                kind = "error"
+            else:
+                kind = "warn"
+            bridge.line.emit(kind, record.getMessage())
+        except Exception:
+            return
+
+
+# ==============================================================
+# Workbench: input, queue, output options, extract, progress
 # ==============================================================
 
 class Workbench(QWidget):
@@ -1151,109 +1509,142 @@ class Workbench(QWidget):
 
     GRID_COLS = 5
 
+    # Mid-tone status colors so the queue reads on both dark and light lists.
     STATE_BADGE = {
-        Job.QUEUED:   ("•", "#5C7682"),   # bullet, dim
-        Job.RUNNING:  ("▶", "#00B7EB"),   # play, accent
-        Job.COMPLETE: ("✓", "#2E9E54"),   # check, green
-        Job.FAILED:   ("✗", "#E60012"),   # cross, red
-        Job.CANCELED: ("⊘", "#9A7B00"),   # slashed-o, amber
+        Job.QUEUED:   ("•", "#5C7080"),
+        Job.RUNNING:  ("▶", "#0B7CAD"),
+        Job.COMPLETE: ("✓", "#157A45"),
+        Job.FAILED:   ("✗", "#C62828"),
+        Job.CANCELED: ("⊘", "#8A5A00"),
     }
 
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
+        _named(self, "Workbench")
         self.cfg = cfg
         self._tiles: List[GameTile] = []
         self._selected_tile: Optional[GameTile] = None
         self.jobs: List[Job] = []
-        self.setStyleSheet(
-            f"Workbench {{ background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-            f"stop:0 {THEME['bg_top']}, stop:1 {THEME['bg_bottom']}); }}"
-        )
+        self._scrolls: List[QScrollArea] = []
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 10, 14, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(12, 10, 12, 12)
+        root.setSpacing(0)
 
-        # activity shelf (heartbeat stats + theme picker)
-        self.shelf = ActivityShelf(cfg.get("theme", "sky"))
-        root.addWidget(self.shelf)
+        self.shelf = ActivityShelf(cfg.get("theme", "dark"))
 
-        # path bar
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.setChildrenCollapsible(False)
+        body.setHandleWidth(8)
+        self.body_split = body
+
+        left = self._build_input()
+        right = self._build_side()
+        body.addWidget(left)
+        body.addWidget(right)
+        body.setStretchFactor(0, 3)
+        body.setStretchFactor(1, 2)
+        body.setSizes([700, 400])
+        root.addWidget(body, 1)
+
+        log_box = QGroupBox("Log")
+        log_lay = QVBoxLayout(log_box)
+        log_lay.setContentsMargins(8, 6, 8, 6)
+        self.log = LogView()
+        self.log.view.setMinimumHeight(36)
+        self.log.view.setMaximumHeight(52)
+        log_lay.addWidget(self.log)
+        root.addWidget(log_box)
+
+        self.log.append_line(
+            "Ready. Drop a decrypted .3ds or .cia file, or add a library folder.",
+            "info",
+        )
+        self.apply_theme()
+
+    # ---- left: input ROM ----
+
+    def _build_input(self) -> QWidget:
+        host = QWidget()
+        outer = QVBoxLayout(host)
+        outer.setContentsMargins(0, 0, 4, 0)
+        outer.setSpacing(0)
+
+        group = QGroupBox("Input ROM")
+        lay = QVBoxLayout(group)
+        lay.setSpacing(8)
+
+        self.drop_frame = DropFrame()
+        drop_row = QHBoxLayout(self.drop_frame)
+        drop_row.setContentsMargins(12, 8, 12, 8)
+        drop_row.setSpacing(8)
+        self.drop_icon = QLabel()
+        self.drop_icon.setFixedSize(20, 20)
+        drop_row.addWidget(self.drop_icon)
+        self.drop_text = QLabel(
+            "Drop a decrypted .3ds or .cia here, or add a library folder.")
+        self.drop_text.setWordWrap(True)
+        drop_row.addWidget(self.drop_text, 1)
+        lay.addWidget(self.drop_frame)
+
         path_row = QHBoxLayout()
         path_row.setSpacing(8)
-        self.path_input = QLineEdit("; ".join(cfg.get("library_paths", [])))
-        self.path_input.setStyleSheet(
-            f"QLineEdit {{ background: #ffffff; color: {THEME['text']};"
-            f" border: 1px solid {THEME['tile_border']}; border-radius: 8px;"
-            f" padding: 6px 10px; font-size: 11px; }}"
-        )
+        self.path_input = QLineEdit("; ".join(self.cfg.get("library_paths", [])))
         self.path_input.setToolTip(
             "Library folders, separated by ';'. Edit and press Rescan."
         )
         path_row.addWidget(self.path_input, 1)
-
         self.btn_add = QPushButton("Add folder")
-        self.btn_add.setStyleSheet(self._btn_style())
         self.btn_add.clicked.connect(self._add_folder)
         path_row.addWidget(self.btn_add)
-
         self.btn_rescan = QPushButton("Rescan")
-        self.btn_rescan.setStyleSheet(self._btn_style(primary=True))
         self.btn_rescan.clicked.connect(self._rescan_clicked)
         path_row.addWidget(self.btn_rescan)
-        root.addLayout(path_row)
+        lay.addLayout(path_row)
 
-        # filter + batch row
         filter_row = QHBoxLayout()
         filter_row.setSpacing(8)
         self.filter_input = QLineEdit()
         self.filter_input.setPlaceholderText(
             "Filter games (type part of a filename)...")
         self.filter_input.setClearButtonEnabled(True)
-        self.filter_input.setStyleSheet(self._input_style())
         self.filter_input.textChanged.connect(self._apply_filter)
         filter_row.addWidget(self.filter_input, 1)
-
         self.btn_queue_all = QPushButton("Queue All")
-        self.btn_queue_all.setStyleSheet(self._btn_style())
         self.btn_queue_all.setToolTip(
             "Queue every visible game (respects the filter).")
         self.btn_queue_all.clicked.connect(self._queue_all_visible)
         filter_row.addWidget(self.btn_queue_all)
-        root.addLayout(filter_row)
-
-        # grid + queue side by side
-        mid = QHBoxLayout()
-        mid.setSpacing(12)
+        lay.addLayout(filter_row)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.grid_host = QWidget()
-        self.grid_host.setStyleSheet("background: transparent;")
         self.grid = QGridLayout(self.grid_host)
         self.grid.setContentsMargins(2, 2, 2, 2)
         self.grid.setSpacing(10)
         self.grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.scroll.setWidget(self.grid_host)
-        mid.addWidget(self.scroll, 3)
+        lay.addWidget(self.scroll, 1)
+        self._scrolls.append(self.scroll)
 
-        # queue column
-        queue_col = QVBoxLayout()
-        queue_col.setSpacing(6)
+        qhead = QHBoxLayout()
         self.queue_label = QLabel("Queue")
-        self.queue_label.setStyleSheet(
-            f"color: {THEME['text']}; font-size: 13px; font-weight: bold;"
-        )
-        queue_col.addWidget(self.queue_label)
+        self.queue_label.setObjectName("SectionLabel")
+        qhead.addWidget(self.queue_label)
+        qhead.addStretch(1)
+        self.btn_queue_fold = QPushButton("Hide")
+        self.btn_queue_fold.setToolTip("Collapse or expand the queue list.")
+        self.btn_queue_fold.clicked.connect(self._toggle_queue)
+        qhead.addWidget(self.btn_queue_fold)
+        self.btn_clear = QPushButton("Clear Queue")
+        self.btn_clear.clicked.connect(self._clear_queue)
+        qhead.addWidget(self.btn_clear)
+        lay.addLayout(qhead)
+
         self.queue_list = QListWidget()
-        self.queue_list.setFixedWidth(220)
-        self.queue_list.setStyleSheet(
-            f"QListWidget {{ background: #ffffff; color: {THEME['text']};"
-            f" border: 1px solid {THEME['tile_border']}; border-radius: 10px;"
-            f" font-size: 11px; }}"
-            f" QListWidget::item {{ padding: 6px 8px; }}"
-        )
+        self.queue_list.setFixedHeight(64)
         self.queue_list.setToolTip("Double-click a completed job to open its "
                                    "output folder. Right-click to remove an "
                                    "item.")
@@ -1262,94 +1653,197 @@ class Workbench(QWidget):
             Qt.ContextMenuPolicy.CustomContextMenu)
         self.queue_list.customContextMenuRequested.connect(
             self._queue_context_menu)
-        queue_col.addWidget(self.queue_list, 1)
-
-        ctrl_row = QHBoxLayout()
-        ctrl_row.setSpacing(6)
-        self.btn_start = QPushButton("Start")
-        self.btn_start.setStyleSheet(self._btn_style(primary=True))
-        self.btn_start.setEnabled(False)
-        self.btn_start.clicked.connect(self.start_requested.emit)
-        ctrl_row.addWidget(self.btn_start)
-        self.btn_stop = QPushButton("Stop")
-        self.btn_stop.setStyleSheet(self._btn_style())
-        self.btn_stop.setEnabled(False)
-        self.btn_stop.clicked.connect(self.stop_requested.emit)
-        ctrl_row.addWidget(self.btn_stop)
-        queue_col.addLayout(ctrl_row)
-
-        self.btn_clear = QPushButton("Clear Queue")
-        self.btn_clear.setStyleSheet(self._btn_style())
-        self.btn_clear.clicked.connect(self._clear_queue)
-        queue_col.addWidget(self.btn_clear)
-
-        mid.addLayout(queue_col)
-        root.addLayout(mid, 1)
+        lay.addWidget(self.queue_list)
 
         self.status = QLabel("")
-        self.status.setStyleSheet(f"color: {THEME['text_dim']}; font-size: 11px;")
-        root.addWidget(self.status)
+        self.status.setObjectName("StatusLine")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
 
-    # ---- styling helpers ----
+        outer.addWidget(group)
+        host.setMinimumWidth(420)
+        return host
 
-    def _btn_style(self, primary: bool = False) -> str:
-        if primary:
-            bg, fg, hover = THEME["accent"], "#ffffff", _lighten(THEME["accent"])
-        else:
-            bg, fg, hover = THEME["tile_bg"], THEME["text"], THEME["panel"]
-        return (
-            f"QPushButton {{ background: {bg}; color: {fg}; font-size: 12px;"
-            f" font-weight: bold; padding: 7px 16px; border-radius: 16px;"
-            f" border: 1px solid {THEME['tile_border']}; }}"
-            f" QPushButton:hover {{ background: {hover}; }}"
-            f" QPushButton:disabled {{ background: #d7e7ef; color: #9bb3bf;"
-            f" border-color: #cfe1ea; }}"
-        )
+    # ---- right: output, extract, progress, log, thumbs ----
 
-    def _input_style(self) -> str:
-        return (
-            f"QLineEdit {{ background: {THEME['tile_bg']}; color: {THEME['text']};"
-            f" border: 1px solid {THEME['tile_border']}; border-radius: 8px;"
-            f" padding: 6px 10px; font-size: 11px; }}"
-        )
+    def _build_side(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scrolls.append(scroll)
+        self.side_scroll = scroll
 
-    def _list_style(self) -> str:
-        return (
-            f"QListWidget {{ background: {THEME['tile_bg']}; color: {THEME['text']};"
-            f" border: 1px solid {THEME['tile_border']}; border-radius: 10px;"
-            f" font-size: 11px; }}"
-            f" QListWidget::item {{ padding: 6px 8px; }}"
-        )
+        host = QWidget()
+        host.setSizePolicy(QSizePolicy.Policy.Preferred,
+                           QSizePolicy.Policy.Expanding)
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(4, 0, 8, 0)
+        lay.setSpacing(10)
+
+        out = QGroupBox("Output and Azahar pack")
+        form = QVBoxLayout(out)
+        form.setSpacing(8)
+        out_row = QHBoxLayout()
+        self.out_edit = QLineEdit()
+        self.out_edit.setPlaceholderText("Output folder")
+        self.out_edit.setToolTip(
+            "A per-game subfolder is created inside this folder.")
+        out_row.addWidget(self.out_edit, 1)
+        self.btn_browse_out = QPushButton("Browse")
+        self.btn_browse_out.clicked.connect(self._browse_output)
+        out_row.addWidget(self.btn_browse_out)
+        form.addLayout(out_row)
+
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("Mode"))
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("Normal (browsable folders)", "normal")
+        self.mode_combo.addItem("Azahar (drop-in texture pack names)", "azahar")
+        self.mode_combo.setToolTip(
+            "Azahar mode names files tex1_<W>x<H>_<CityHash64>_<code>_mip0.png "
+            "so the folder drops straight into load/textures/<title_id>/.")
+        mode_row.addWidget(self.mode_combo, 1)
+        form.addLayout(mode_row)
+
+        checks = QGridLayout()
+        checks.setHorizontalSpacing(12)
+        checks.setVerticalSpacing(4)
+        self.chk_dedup = QCheckBox("Dedup duplicates")
+        self.chk_dedup.setToolTip("Skip writing duplicate textures.")
+        self.chk_scan_all = QCheckBox("Scan all files")
+        self.chk_scan_all.setToolTip("Ignore the extension filter. Slower.")
+        self.chk_dump_raw = QCheckBox("Dump raw bytes")
+        self.chk_dump_raw.setToolTip("Write raw/*.bin beside the PNGs.")
+        self.chk_new_folder = QCheckBox("New folder per run")
+        self.chk_new_folder.setToolTip(
+            "Normal mode only. Azahar packs keep one stable folder.")
+        self.chk_verbose = QCheckBox("Verbose log")
+        self.chk_verbose.setToolTip("Also show info lines from the extractor.")
+        for i, chk in enumerate((self.chk_dedup, self.chk_scan_all,
+                                 self.chk_dump_raw, self.chk_new_folder,
+                                 self.chk_verbose)):
+            checks.addWidget(chk, i // 2, i % 2)
+        form.addLayout(checks)
+        lay.addWidget(out)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.btn_start = QPushButton("Extract")
+        self.btn_start.setObjectName("ExtractButton")
+        self.btn_start.setToolTip("Extract every ROM currently queued.")
+        self.btn_start.setEnabled(False)
+        self.btn_start.clicked.connect(self.start_requested.emit)
+        actions.addWidget(self.btn_start, 1)
+        self.btn_stop = QPushButton("Stop")
+        self.btn_stop.setEnabled(False)
+        self.btn_stop.setToolTip("Stop after the current file. Partial output is kept.")
+        self.btn_stop.clicked.connect(self.stop_requested.emit)
+        actions.addWidget(self.btn_stop)
+        lay.addLayout(actions)
+
+        progress_box = QGroupBox("Progress")
+        progress_lay = QVBoxLayout(progress_box)
+        self.progress = ProgressPanel()
+        progress_lay.addWidget(self.progress)
+        lay.addWidget(progress_box)
+
+        results = QGroupBox("Results")
+        results_lay = QVBoxLayout(results)
+        self.thumbs = ThumbGrid()
+        results_lay.addWidget(self.thumbs)
+        lay.addWidget(results)
+        self._scrolls.append(self.thumbs.scroll)
+
+        self._load_output_form(connect=False)
+        self.out_edit.editingFinished.connect(self.commit_output)
+        self.mode_combo.currentIndexChanged.connect(self.commit_output)
+        for chk in (self.chk_dedup, self.chk_scan_all, self.chk_dump_raw,
+                    self.chk_new_folder, self.chk_verbose):
+            chk.toggled.connect(self.commit_output)
+
+        scroll.setWidget(host)
+        scroll.setMinimumWidth(320)
+        return scroll
+
+    def _load_output_form(self, connect: bool = True):
+        widgets = (self.out_edit, self.mode_combo, self.chk_dedup,
+                   self.chk_scan_all, self.chk_dump_raw, self.chk_new_folder,
+                   self.chk_verbose)
+        for w in widgets:
+            w.blockSignals(True)
+        self.out_edit.setText(self.cfg.get("last_output_path", "")
+                              or os.path.abspath("output"))
+        self.mode_combo.setCurrentIndex(
+            1 if self.cfg.get("output_mode") == "azahar" else 0)
+        self.chk_dedup.setChecked(bool(self.cfg.get("dedup", False)))
+        self.chk_scan_all.setChecked(bool(self.cfg.get("scan_all_files", False)))
+        self.chk_dump_raw.setChecked(bool(self.cfg.get("dump_raw", False)))
+        self.chk_new_folder.setChecked(bool(self.cfg.get("new_folder_per_run", True)))
+        self.chk_verbose.setChecked(bool(self.cfg.get("verbose_logging", False)))
+        for w in widgets:
+            w.blockSignals(False)
+        if not connect:
+            return
+
+    def load_output_form(self):
+        """Reload widgets from cfg (after the settings dialog saves)."""
+        self._load_output_form()
+
+    def commit_output(self, *_args):
+        """Write the output section back to the same config keys extract uses."""
+        self.cfg["last_output_path"] = self.out_edit.text().strip()
+        self.cfg["output_mode"] = self.mode_combo.currentData()
+        self.cfg["dedup"] = self.chk_dedup.isChecked()
+        self.cfg["scan_all_files"] = self.chk_scan_all.isChecked()
+        self.cfg["dump_raw"] = self.chk_dump_raw.isChecked()
+        self.cfg["new_folder_per_run"] = self.chk_new_folder.isChecked()
+        self.cfg["verbose_logging"] = self.chk_verbose.isChecked()
+        save_config(self.cfg)
+
+    def _browse_output(self):
+        path = QFileDialog.getExistingDirectory(
+            self, "Output base folder", self.out_edit.text() or "")
+        if path:
+            self.out_edit.setText(path)
+            self.commit_output()
+
+    def set_drop_hot(self, hot: bool):
+        self.drop_frame.setProperty("hot", "true" if hot else "false")
+        self.drop_frame.style().unpolish(self.drop_frame)
+        self.drop_frame.style().polish(self.drop_frame)
+        self.drop_frame.update()
+
+    def _refresh_drop_icon(self):
+        icon = glyph_icon("rom")
+        pix = icon.pixmap(QSize(20, 20))
+        if not pix.isNull():
+            self.drop_icon.setPixmap(pix)
+
+    def _fill_scroll_viewports(self):
+        color = QColor(THEME["bg"])
+        for scroll in self._scrolls:
+            pal = scroll.viewport().palette()
+            pal.setColor(QPalette.ColorRole.Window, color)
+            scroll.viewport().setPalette(pal)
+            scroll.viewport().setAutoFillBackground(True)
 
     def apply_theme(self):
-        self.setStyleSheet(
-            f"Workbench {{ background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-            f"stop:0 {THEME['bg_top']}, stop:1 {THEME['bg_bottom']}); }}"
-        )
+        self._fill_scroll_viewports()
+        self._refresh_drop_icon()
+        self.btn_add.setIcon(glyph_icon("folder"))
+        self.btn_add.setIconSize(QSize(16, 16))
+        self.btn_browse_out.setIcon(glyph_icon("folder"))
+        self.btn_browse_out.setIconSize(QSize(16, 16))
         self.shelf.apply_theme()
-        self.path_input.setStyleSheet(self._input_style())
-        self.queue_list.setStyleSheet(self._list_style())
-        self.queue_label.setStyleSheet(
-            f"color: {THEME['text']}; font-size: 13px; font-weight: bold;"
-        )
-        self.status.setStyleSheet(
-            f"color: {THEME['text_dim']}; font-size: 11px;"
-        )
-        self.btn_add.setStyleSheet(self._btn_style())
-        self.btn_rescan.setStyleSheet(self._btn_style(primary=True))
-        self.btn_start.setStyleSheet(self._btn_style(primary=True))
-        self.btn_stop.setStyleSheet(self._btn_style())
-        self.btn_clear.setStyleSheet(self._btn_style())
-        self.filter_input.setStyleSheet(self._input_style())
-        self.btn_queue_all.setStyleSheet(self._btn_style())
         for tile in self._tiles:
             tile._apply_style()
             tile.plate.update()
+            tile.name_label.update()
 
     # ---- grid population ----
 
     def populate(self, rom_paths: List[str], truncated: bool):
-        # clear existing tiles
         for t in self._tiles:
             t.setParent(None)
             t.deleteLater()
@@ -1384,7 +1878,7 @@ class Workbench(QWidget):
             if t.filepath == path:
                 self._selected_tile = t
         self.tile_selected.emit(path)
-        # "queues its textures": add to the queue on selection
+        # Selecting a tile queues it, same as before.
         self.queue_requested.emit(path)
 
     # ---- filter + batch queueing ----
@@ -1403,7 +1897,6 @@ class Workbench(QWidget):
             tile.setHidden(not hit)
             if hit:
                 visible.append(tile)
-        # re-grid the visible tiles contiguously
         for tile in self._tiles:
             self.grid.removeWidget(tile)
         for i, tile in enumerate(visible):
@@ -1425,17 +1918,17 @@ class Workbench(QWidget):
                 if len(self.queued_jobs()) > before:
                     added += 1
         if added:
-            self.status.setText(f"Queued {added} game(s). Press Start.")
+            self.status.setText(f"Queued {added} game(s). Press Extract.")
         elif self._tiles:
             self.status.setText("Everything visible is already queued "
                                 "or running.")
 
     def add_to_queue(self, path: str):
         existing = self.job_for(path)
+        base = os.path.basename(path)
         if existing is not None:
             # Clicking a finished (or failed/canceled) game re-queues it for
-            # another run; a QUEUED or RUNNING job is left alone. Previously a
-            # terminal job blocked re-running until Clear Queue was pressed.
+            # another run; a QUEUED or RUNNING job is left alone.
             if existing.state in Job.TERMINAL:
                 existing.state = Job.QUEUED
                 existing.summary = {}
@@ -1444,10 +1937,12 @@ class Workbench(QWidget):
                 existing.progress_text = ""
                 self._render_queue()
                 self.jobs_changed.emit()
+                self.log.append_line(f"Re-queued {base}", "info")
             return
         self.jobs.append(Job(path))
         self._render_queue()
         self.jobs_changed.emit()
+        self.log.append_line(f"Queued {base}", "info")
 
     def job_for(self, path: str) -> Optional[Job]:
         for j in self.jobs:
@@ -1483,10 +1978,14 @@ class Workbench(QWidget):
         self.btn_start.setEnabled(bool(self.queued_jobs()) and not running)
         self.btn_stop.setEnabled(running)
 
+    def _toggle_queue(self):
+        show = not self.queue_list.isVisible()
+        self.queue_list.setVisible(show)
+        self.btn_queue_fold.setText("Hide" if show else "Show")
+
     def _clear_queue(self):
         # Remove everything not currently RUNNING. QUEUED jobs are exactly
-        # what someone pressing "Clear Queue" wants gone; the old
-        # terminal-only rule made the button a no-op on a fresh queue.
+        # what someone pressing "Clear Queue" wants gone.
         self.jobs = [j for j in self.jobs if j.state == Job.RUNNING]
         self._render_queue()
         self.jobs_changed.emit()
@@ -1569,7 +2068,7 @@ class Workbench(QWidget):
 
 
 # ==============================================================
-# Main window: status strip + stage + hinge seam + workbench
+# Main window
 # ==============================================================
 
 class HomeMenuWindow(QMainWindow):
@@ -1602,38 +2101,51 @@ class HomeMenuWindow(QMainWindow):
         self._banner_workers: List[BannerWorker] = []
         self._session_textures = 0
         self._session_games = 0
+        self._elapsed_origin: Optional[float] = None
+        self._last_thumb_refresh = 0.0
+        self._thumb_worker: Optional[ThumbListWorker] = None
+        self._thumb_pending: Optional[tuple] = None
+        self._thumb_request: Optional[tuple] = None
+        self._log_handler: Optional[_GuiLogHandler] = None
+        self._log_bridge = _LogBridge(self)
+        self._log_bridge.line.connect(self._on_log_line)
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(500)
+        self._elapsed_timer.timeout.connect(self._tick_elapsed)
 
         self._seed_lifetime_if_needed()
-        set_theme(self.cfg.get("theme", "sky"))
+        set_theme(self.cfg.get("theme", "dark"))
 
         self.setWindowTitle("3DS Texture Forge")
+        self.setWindowIcon(app_icon())
+        # Keep the floor the layout was designed against. Content below this
+        # scrolls instead of collapsing the primary controls.
         self.setMinimumSize(900, 680)
-        self.resize(self.cfg.get("window_width", 1040),
-                    self.cfg.get("window_height", 760))
+        self.resize(self.cfg.get("window_width", 1120),
+                    self.cfg.get("window_height", 920))
 
-        central = QWidget()
+        central = _named(QWidget(), "Central")
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self.status_strip = StatusStrip()
-        root.addWidget(self.status_strip)
+        self.header = Header()
+        root.addWidget(self.header)
 
-        # stage / workbench split with a hinge seam
         self.split = QSplitter(Qt.Orientation.Vertical)
-        self.split.setHandleWidth(6)
-        self.split.setStyleSheet(
-            f"QSplitter::handle {{ background: {THEME['seam']}; }}"
-        )
+        self.split.setHandleWidth(8)
+        self.split.setChildrenCollapsible(False)
         self.stage = Stage()
         self.workbench = Workbench(self.cfg)
+        self.header.place_shelf(self.workbench.shelf)
         self.workbench.rescan_callback = self._start_discovery
         self.split.addWidget(self.stage)
         self.split.addWidget(self.workbench)
-        self.split.setStretchFactor(0, 2)
-        self.split.setStretchFactor(1, 3)
-        self.split.setSizes([300, 420])
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.stage.density_changed.connect(self._on_stage_density)
+        self._on_stage_density(self.stage.is_compact())
         root.addWidget(self.split, 1)
 
         self.workbench.tile_selected.connect(self._on_tile_selected)
@@ -1647,8 +2159,8 @@ class HomeMenuWindow(QMainWindow):
         self.workbench.shelf.settings_requested.connect(self._open_settings)
         self._refresh_shelf()
 
-        # Apply the saved theme once so startup matches it (construction-time
-        # styles are otherwise only refreshed on a theme change).
+        self._install_log_handler()
+        # Apply the saved theme once so startup matches it.
         self.apply_theme()
 
         # Drag a ROM (or a handful) anywhere onto the window to queue it, even
@@ -1658,6 +2170,95 @@ class HomeMenuWindow(QMainWindow):
         # initial discovery from configured paths
         self._start_discovery(self.cfg.get("library_paths", []))
 
+    # ---- log panel ----
+
+    def _install_log_handler(self):
+        self._log_handler = _GuiLogHandler(
+            self._log_bridge, lambda: bool(self.cfg.get("verbose_logging", False)))
+        logging.getLogger("tex_forge").addHandler(self._log_handler)
+
+    def _detach_log_handler(self):
+        handler = self._log_handler
+        if handler is None:
+            return
+        handler.detach()
+        logging.getLogger("tex_forge").removeHandler(handler)
+        self._log_handler = None
+
+    def _on_log_line(self, kind: str, message: str):
+        self.workbench.log.append_line(message, kind)
+
+    def _log(self, text: str, kind: str = "info"):
+        self.workbench.log.append_line(text, kind)
+
+    def _tick_elapsed(self):
+        if self._elapsed_origin is None:
+            return
+        self.workbench.progress.set_elapsed(time.monotonic() - self._elapsed_origin)
+
+    def _on_stage_density(self, compact: bool):
+        if compact:
+            self.split.setSizes([88, 820])
+        else:
+            self.split.setSizes([152, 760])
+
+    def _refresh_thumbs_for(self, output_dir: str, extra: str = ""):
+        """List PNGs off the UI thread. The strip still caps at ThumbGrid.MAX."""
+        if not output_dir:
+            return
+        self._thumb_pending = (output_dir, extra)
+        if self._thumb_worker is not None and self._thumb_worker.isRunning():
+            return
+        self._start_thumb_list()
+
+    def _start_thumb_list(self):
+        if not self._thumb_pending:
+            return
+        output_dir, extra = self._thumb_pending
+        self._thumb_pending = None
+        self._thumb_request = (output_dir, extra)
+        worker = ThumbListWorker(output_dir, extra, ThumbGrid.MAX)
+        self._thumb_worker = worker
+        worker.listed.connect(self._on_thumbs_listed)
+        worker.finished.connect(lambda w=worker: self._reap_thumb_worker(w))
+        worker.start()
+
+    def _on_thumbs_listed(self, output_dir: str, paths: list):
+        if self._thumb_request and self._thumb_request[0] != output_dir:
+            return
+        self.workbench.thumbs.show_paths(paths)
+
+    def _reap_thumb_worker(self, worker: "ThumbListWorker"):
+        if self._thumb_worker is worker:
+            self._thumb_worker = None
+        worker.deleteLater()
+        if self._thumb_pending:
+            self._start_thumb_list()
+
+    def _release_thumb_worker(self):
+        """Finish or detach the listing thread before the window is destroyed.
+
+        QThread aborts the process if its object is destroyed while running.
+        A walk that outlasts the short wait is unparented and deletes itself
+        when it finishes, so close does not kill it.
+        """
+        self._thumb_pending = None
+        worker = self._thumb_worker
+        self._thumb_worker = None
+        if worker is None:
+            return
+        worker.blockSignals(True)
+        still_running = worker.isRunning() and not worker.wait(5000)
+        if not still_running:
+            worker.deleteLater()
+            return
+        worker.setParent(None)
+        worker.blockSignals(False)
+        if worker.isRunning():
+            worker.finished.connect(worker.deleteLater)
+        else:
+            worker.deleteLater()
+
     # ---- drag and drop ----
 
     def dragEnterEvent(self, event):
@@ -1665,8 +2266,19 @@ class HomeMenuWindow(QMainWindow):
                and u.toLocalFile().lower().endswith(ROM_EXTS)
                for u in event.mimeData().urls()):
             event.acceptProposedAction()
+            self.workbench.set_drop_hot(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dragLeaveEvent(self, event):
+        self.workbench.set_drop_hot(False)
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
+        self.workbench.set_drop_hot(False)
         paths = [u.toLocalFile() for u in event.mimeData().urls()
                  if u.isLocalFile()
                  and u.toLocalFile().lower().endswith(ROM_EXTS)]
@@ -1686,7 +2298,7 @@ class HomeMenuWindow(QMainWindow):
             self.workbench.add_to_queue(p)
         self._on_tile_selected(valid[0])
         self.workbench.status.setText(
-            f"Queued {len(valid)} dropped ROM(s). Press Start.")
+            f"Queued {len(valid)} dropped ROM(s). Press Extract.")
 
     # ---- discovery ----
 
@@ -1737,15 +2349,15 @@ class HomeMenuWindow(QMainWindow):
                 tile.set_icon(pix)
                 break
 
-    # ---- lifetime stats (the heartbeat) ----
+    # ---- lifetime stats ----
 
     SEED_LIFETIME_TEXTURES = 1_000_000  # placeholder baseline: the project's
     SEED_LIFETIME_GAMES = 35            # claimed ~1M textures across 35+ games
 
     def _seed_lifetime_if_needed(self):
-        # Seed the lifetime counters once so the Activity Log is not empty before
+        # Seed the lifetime counters once so the shelf is not empty before
         # real run history accrues. THIS IS A PLACEHOLDER; real successful runs
-        # add on top of this baseline. Cleared/recounted only if a user resets.
+        # add on top of this baseline.
         if not self.cfg.get("lifetime_seeded"):
             self.cfg["lifetime_textures"] = self.SEED_LIFETIME_TEXTURES
             self.cfg["lifetime_games"] = self.SEED_LIFETIME_GAMES
@@ -1778,17 +2390,18 @@ class HomeMenuWindow(QMainWindow):
     # ---- settings ----
 
     def _open_settings(self):
+        self.workbench.commit_output()
         dlg = SettingsDialog(self.cfg, self)
         if dlg.exec():
+            self.workbench.load_output_form()
             mode = self.cfg.get("output_mode", "normal")
             self.workbench.status.setText(
                 f"Settings saved (output mode: {mode}).")
 
     def apply_theme(self):
-        self.split.setStyleSheet(
-            f"QSplitter::handle {{ background: {THEME['seam']}; }}"
-        )
-        self.status_strip.apply_theme()
+        app = QApplication.instance()
+        apply_app_theme(app)
+        self.header.apply_theme()
         self.stage.apply_theme()
         self.workbench.apply_theme()
 
@@ -1820,11 +2433,15 @@ class HomeMenuWindow(QMainWindow):
             if result.get("success"):
                 self._stage_banner_for(filepath)
         if not result.get("success") and not self._queue_running:
-            self.status_strip.led.set_error()
+            self.header.led.set_error()
+            if result.get("is_encrypted"):
+                self._log("ROM is encrypted. Decrypt with GodMode9 first.", "error")
+            else:
+                self._log(result.get("error_message", "Cannot read ROM"), "error")
         elif not self._queue_running:
-            self.status_strip.led.set_idle()
+            self.header.led.set_idle()
 
-    # ---- stage banner (HOME Menu banner art on the top screen) ----
+    # ---- stage banner ----
 
     def _stage_banner_for(self, path: str):
         """Show the title's banner on the stage, with the crisp-scaled SMDH
@@ -1836,8 +2453,6 @@ class HomeMenuWindow(QMainWindow):
             else:
                 self._stage_icon_fallback(path)
             return
-        # Instant feedback from the already-cached grid icon, banner swaps in
-        # when the worker lands.
         self._stage_icon_fallback(path)
         if any(w.filepath == path and w.isRunning()
                for w in self._banner_workers):
@@ -1906,7 +2521,6 @@ class HomeMenuWindow(QMainWindow):
         # workflow.
         if (self.cfg.get("new_folder_per_run", True)
                 and self.cfg.get("output_mode") != "azahar"):
-            from datetime import datetime
             out = os.path.join(out, datetime.now().strftime("run_%Y%m%d-%H%M%S"))
         return out
 
@@ -1925,11 +2539,12 @@ class HomeMenuWindow(QMainWindow):
     def _start_queue(self):
         if self._queue_running:
             return
+        self.workbench.commit_output()
         if not self.workbench.queued_jobs():
             return
         self._queue_running = True
         self._stop_requested = False
-        self.status_strip.led.set_busy()
+        self.header.led.set_busy()
         self.workbench.update_controls(True)
         self._run_next()
 
@@ -1946,6 +2561,12 @@ class HomeMenuWindow(QMainWindow):
         job.output_dir = out_dir
         self.workbench.set_job_state(job.path, Job.RUNNING)
         self.stage.show_extracting(self._game_name_for(job.path), 0, 0, 0)
+        self.workbench.progress.begin_job()
+        self._elapsed_origin = time.monotonic()
+        self._last_thumb_refresh = 0.0
+        if not self._elapsed_timer.isActive():
+            self._elapsed_timer.start()
+        self._log(f"Extracting {self._game_name_for(job.path)}", "info")
 
         self._extract_worker = ExtractWorker(job.path, out_dir,
                                             self._extract_options())
@@ -1963,34 +2584,56 @@ class HomeMenuWindow(QMainWindow):
         self.workbench._render_queue()
         self.stage.show_extracting(self._game_name_for(job.path),
                                   current, total, decoded_ok)
+        self.workbench.progress.update_progress(current, total, path, decoded_ok)
+        now = time.monotonic()
+        if now - self._last_thumb_refresh >= 2.5:
+            self._last_thumb_refresh = now
+            self._refresh_thumbs_for(job.output_dir)
         # milestone flash on crossing each decoded-texture threshold
         bucket = decoded_ok // self._milestone_step
         if bucket > self._milestone_bucket:
             self._milestone_bucket = bucket
-            self.status_strip.led.flash_milestone()
+            self.header.led.flash_milestone()
+            self._log(f"{decoded_ok:,} textures decoded", "info")
 
     def _on_extract_done(self, result: dict):
         self._extract_worker = None
         job = self._current_job
         canceled = bool(result.get("canceled")) or self._stop_requested
+        summary = result.get("summary") or {}
+        decoded = summary.get("textures_decoded_ok",
+                              job.decoded_ok if job else 0)
+        failed = summary.get("textures_failed", result.get("failure_count", 0))
+        elapsed = result.get("elapsed", 0.0)
         if job:
-            job.summary = result.get("summary", {})
-            job.decoded_ok = job.summary.get("textures_decoded_ok", job.decoded_ok)
+            job.summary = summary
+            job.decoded_ok = summary.get("textures_decoded_ok", job.decoded_ok)
             job.progress_text = ""
+            name = self._game_name_for(job.path)
             if canceled:
                 # Partial outputs were still written; do not bump lifetime
                 # stats for an aborted run, and leave the stage alone.
                 job.state = Job.CANCELED
                 job.error = ""
+                self.workbench.progress.finish_job(decoded, failed, elapsed, False)
+                self._log(f"Canceled {name} after {format_elapsed(elapsed)}. "
+                          "Partial output was kept.", "warn")
+                self._refresh_thumbs_for(job.output_dir)
             elif result.get("success"):
                 job.state = Job.COMPLETE
                 job.error = ""
+                self.workbench.progress.finish_job(decoded, failed, elapsed, True)
+                self._log(f"Finished {name}: {decoded:,} decoded, "
+                          f"{failed:,} failed, {elapsed}s", "ok")
                 self._record_run(job.decoded_ok)
                 self._show_sample_texture(job)
             else:
                 job.state = Job.FAILED
                 job.error = result.get("error_message", "Unknown error")
-                self.status_strip.led.set_error()
+                self.header.led.set_error()
+                self.workbench.progress.finish_job(decoded, failed, elapsed, False)
+                self._log(f"{name}: {job.error}", "error")
+                self._refresh_thumbs_for(job.output_dir)
             self.workbench._render_queue()
             self.workbench.jobs_changed.emit()
         self._current_job = None
@@ -2025,6 +2668,7 @@ class HomeMenuWindow(QMainWindow):
             png = previews[0] if previews else ""
         self.stage.show_texture(self._game_name_for(job.path), png, rec,
                                job.summary)
+        self._refresh_thumbs_for(out_dir, png)
 
     def _stop_queue(self):
         self._stop_requested = True
@@ -2049,13 +2693,18 @@ class HomeMenuWindow(QMainWindow):
         self._queue_running = False
         self._stop_requested = False
         self._current_job = None
-        if self.status_strip.led._color != HingeLED.ERROR:
-            self.status_strip.led.set_idle()
+        self._elapsed_timer.stop()
+        self._elapsed_origin = None
+        if self.header.led._color != HingeLED.ERROR:
+            self.header.led.set_idle()
         self.workbench.update_controls(False)
 
     # ---- lifecycle ----
 
     def closeEvent(self, event):
+        self._elapsed_timer.stop()
+        self._release_thumb_worker()
+        self._detach_log_handler()
         if self._icon_loader and self._icon_loader.isRunning():
             self._icon_loader.stop()
             self._icon_loader.wait(2000)
@@ -2118,12 +2767,21 @@ def _setup_file_logging(verbose: bool) -> None:
 
 
 def main() -> int:
+    # Qt 6 already enables high-DPI pixmaps. PassThrough keeps fractional
+    # scales from rounding to a blurrier integer factor. Must run before the
+    # QApplication exists.
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     _setup_file_logging(bool(load_config().get("verbose_logging", False)))
     family = load_app_font()
     app.setFont(QFont(family, 10))
+    icon = app_icon()
+    app.setWindowIcon(icon)
     w = HomeMenuWindow()
+    w.setWindowIcon(icon)
     w.show()
     return app.exec()
 

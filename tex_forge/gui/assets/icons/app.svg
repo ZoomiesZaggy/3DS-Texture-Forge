@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="3DS Texture Forge">
+  <rect x="16" y="16" width="224" height="224" rx="51" fill="#151B24"/>
+  <rect x="56" y="56" width="64" height="64" rx="12" fill="#D5DEE8"/>
+  <rect x="135" y="56" width="64" height="64" rx="12" fill="#D5DEE8"/>
+  <rect x="56" y="135" width="64" height="64" rx="12" fill="#D5DEE8"/>
+  <rect x="135" y="135" width="64" height="64" rx="12" fill="#3EC6FF"/>
+</svg>

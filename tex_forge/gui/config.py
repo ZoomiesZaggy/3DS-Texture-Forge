@@ -20,15 +20,16 @@ DEFAULT_CONFIG = {
     # editable in its Settings dialog (it was previously only reachable by
     # hand-editing this file).
     "output_mode": "normal",
-    "window_width": 1000,
-    "window_height": 720,
+    "window_width": 1120,
+    "window_height": 920,
     # HOME Menu UI additions (Pass 1+). library_paths defaults to the two ROM
     # set locations from the handoff; both are user-configurable in the UI.
     "library_paths": [
         r"D:\3ds",
         r"D:\3ds Rom set\No-Intro\Nintendo - Nintendo 3DS (Decrypted)",
     ],
-    "theme": "sky",
+    # "dark" (default), "sky", or "coral". The window reads this on startup.
+    "theme": "dark",
     # Persistent lifetime counters for the Activity Log heartbeat. Wired in a
     # later pass; seeded there with a clearly labelled placeholder until real
     # run history accrues.
